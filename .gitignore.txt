@@ -1,0 +1,22 @@
+
+# Python environments
+**/venv/
+**/.venv/
+**/__pycache__/
+
+# Frontend dependencies
+**/node_modules/
+**/dist/
+
+# Large trained model checkpoints
+**/*.pt
+**/*.pth
+**/*.ckpt
+
+# Uploaded and generated media
+**/uploads/*
+**/processed/*
+
+# Temporary files
+**/*.log
+**/.env

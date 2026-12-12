@@ -1,0 +1,47 @@
+/*
+  Design tokens for VeriModal.
+  Palette: deep petrol background, slate panels, one phosphor-amber accent.
+  Green and coral are reserved for verdicts (authentic / manipulated).
+*/
+:root {
+  --bg: #0c1a21;
+  --panel: #122630;
+  --panel-raised: #17313d;
+  --panel-sunken: #0f202a;
+  --line: #24414f;
+  --line-strong: #33566a;
+
+  --text: #e9eff2;
+  --text-dim: #a3b8c3;
+  --text-faint: #7d96a3;
+
+  --accent: #f3b94d;
+  --accent-strong: #ffcb69;
+  --accent-ink: #1b1303;
+  --accent-soft: rgba(243, 185, 77, 0.12);
+
+  --ok: #58d19f;
+  --ok-soft: rgba(88, 209, 159, 0.13);
+  --ok-line: rgba(88, 209, 159, 0.42);
+  --bad: #ff7a72;
+  --bad-soft: rgba(255, 122, 114, 0.14);
+  --bad-line: rgba(255, 122, 114, 0.45);
+  --warn: #f3b94d;
+  --warn-soft: rgba(243, 185, 77, 0.12);
+  --warn-line: rgba(243, 185, 77, 0.45);
+  --info: #86c9e6;
+  --info-soft: rgba(134, 201, 230, 0.12);
+  --info-line: rgba(134, 201, 230, 0.4);
+  --trace: #3f8aa0;
+
+  --font-ui: 'Hanken Grotesk Variable', 'Hanken Grotesk', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-display: 'Newsreader Variable', 'Newsreader', Georgia, 'Times New Roman', serif;
+
+  --r-panel: 6px;
+  --r-control: 4px;
+  --r-pill: 999px;
+
+  --sidebar-w: 252px;
+  --topbar-h: 58px;
+  --content-max: 1200px;
+}
