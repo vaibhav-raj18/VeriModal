@@ -10,6 +10,9 @@ python -m pip install --upgrade pip || goto :error
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu || goto :error
 pip install -r requirements-dev.txt || goto :error
 echo.
+echo Installing the OPTIONAL MTCNN face detector (a failure here is not fatal)...
+pip install -r requirements-mtcnn.txt && pip install --no-deps facenet-pytorch==2.6.0 || echo [WARN] MTCNN not installed. The OpenCV Haar fallback will be used.
+echo.
 echo Setup finished. Next: copy xception_model.pt into the models folder, then run run_backend.bat
 exit /b 0
 :error

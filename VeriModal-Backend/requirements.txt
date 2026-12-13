@@ -19,8 +19,6 @@ torch
 torchvision
 timm
 
-# Optional but recommended: MTCNN face detector (finds angled / profile faces).
-# Without it the app falls back to the OpenCV Haar cascade (frontal faces only).
-# If pip reports a dependency conflict for this package, try:
-#   pip install facenet-pytorch==2.6.0 --no-deps
-facenet-pytorch==2.6.0
+# The optional MTCNN face detector is NOT listed here on purpose: facenet-pytorch
+# declares strict torch/numpy version limits that can make `pip install -r` fail.
+# It is installed separately (and without failing the setup) - see requirements-mtcnn.txt.
