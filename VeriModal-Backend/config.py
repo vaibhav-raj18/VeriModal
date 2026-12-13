@@ -92,7 +92,8 @@ MIN_DETECTABLE_FACE_PX = _env_int("MIN_DETECTABLE_FACE_PX", 40, 10, 400)
 MAX_FACES_PER_FRAME = _env_int("MAX_FACES_PER_FRAME", 5, 1, 20)
 # Extra context around the detected box as a fraction of box size per side.
 # 0.0 reproduces the original tight MTCNN crops. The correct value depends on
-# how the checkpoint was trained; see scripts/evaluate_model.py --margin.
+# how the checkpoint was trained. Compare values on a VALIDATION split with
+# scripts/evaluate_model.py (set VERIMODAL_FACE_CROP_MARGIN, re-run, compare).
 FACE_CROP_MARGIN = _env_float("FACE_CROP_MARGIN", 0.0, 0.0, 1.0)
 
 # Face-quality gates (a face failing these is shown but kept out of the verdict)

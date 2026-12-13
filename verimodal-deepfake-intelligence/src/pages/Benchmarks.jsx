@@ -57,8 +57,9 @@ function MeasuredResults() {
           {evaluation?.reason ? ` ${evaluation.reason}` : ''}
         </Alert>
         <p className="card__lead">
-          Run <code>python scripts/evaluate_model.py --dataset &lt;folder&gt; --write-report</code> in the backend folder (see docs/EVALUATION.md). Until
-          a report exists, assessments are capped at “Suspicious” or “Inconclusive”.
+          In the backend folder, run{' '}
+          <code>python scripts/evaluate_model.py crops &lt;folder&gt; --dataset "&lt;name&gt;" --write-report</code> on a folder holding <code>real</code> and{' '}
+          <code>fake</code> sub-folders (see docs/EVALUATION.md). Until a report exists, assessments are capped at “Suspicious” or “Inconclusive”.
         </p>
       </section>
     );
