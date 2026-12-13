@@ -6,23 +6,22 @@ export default function Methodology() {
   return (
     <>
       <PageHeader title="Methodology">
-        Four stages examine video content and identify potentially suspicious
-        moments using the implemented analysis pipeline.
+        Six stages turn an uploaded video into an assessment, with the evidence and the limits of each finding shown alongside it.
       </PageHeader>
 
       <aside className="disclaimer" aria-label="Implementation note">
         <div>
-          <h2>Current implementation</h2>
+          <h2>What is and is not implemented</h2>
           <p>
-            VeriModal uses an integrated Flask backend with OpenCV-based
-            video processing, face detection and Xception-based deepfake
-            classification. Audio features are extracted separately.
-            Frame-level results identify potentially suspicious frames.
+            VeriModal runs on a local Flask backend: OpenCV and FFmpeg process the video, faces are scored by an Xception classifier on the CPU,
+            and frames above a provisional threshold are flagged with timestamps and annotated evidence images. Localization is frame-level, not
+            pixel-level.
           </p>
           <p>
-            Audio-video synchronization and multimodal fusion are not yet
-            implemented. Model scores are indicative and should not be
-            treated as definitive proof of manipulation.
+            There is no trained audio deepfake detector, so audio authenticity is not assessed; audio is checked for signal quality only. The
+            audio-visual check is a preliminary statistical test and never changes the assessment. Until the visual model passes a held-out
+            evaluation, assessments are capped at “Suspicious” or “Inconclusive”. Scores are uncalibrated and are not proof of manipulation or
+            authenticity.
           </p>
         </div>
       </aside>

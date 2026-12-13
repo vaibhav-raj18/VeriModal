@@ -1,109 +1,138 @@
+/**
+ * Client for the VeriModal Flask backend.
+ *
+ * The base URL comes from VITE_API_BASE_URL (see .env.example) and falls back
+ * to the backend's default local address. Nothing in this file produces or
+ * alters analysis results: it only transports what the backend returns.
+ */
 
-const API_BASE = 'http://127.0.0.1:5000/api';
-// Get the URL of an annotated frame from the backend.
-export function getAnnotatedFrameUrl(videoId, filename) {
-  return `${API_BASE}/video-frame/${videoId}/${filename}`;
-}
+const DEFAULT_API_BASE = 'http://127.0.0.1:5000/api';
 
-// Upload the selected video to the Flask backend.
-export async function uploadVideo(file) {
-  const formData = new FormData();
-  formData.append('video', file);
+export const API_BASE = String(import.meta.env?.VITE_API_BASE_URL || DEFAULT_API_BASE).replace(/\/+$/, '');
 
-  const response = await fetch(`${API_BASE}/upload-video`, {
-    method: 'POST',
-    body: formData,
-  });
-
-  const result = await response.json();
-
-  if (!response.ok || result.status !== 'success') {
-    throw new Error(result.message || 'Video upload failed.');
+export class ApiError extends Error {
+  constructor(message, { status = 0, code = 'error' } = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
   }
-
-  return result;
 }
 
-// Run an individual processing step using the video ID.
-export async function processVideoStep(endpoint, videoId) {
-  const response = await fetch(`${API_BASE}/${endpoint}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ video_id: videoId }),
-  });
-
-  const result = await response.json();
-
-  if (!response.ok || result.status !== 'success') {
-    throw new Error(result.message || `${endpoint} failed.`);
-  }
-
-  return result.data;
-}
-
-
-export async function analyzeUploadedVideo(file, onProgress = () => {}) {
-  // 1. Upload video
-  onProgress('Uploading video...');
-  const upload = await uploadVideo(file);
-  const videoId = upload.video_id;
-
-  // 2. Inspect video and extract frames
-  onProgress('Inspecting video...');
-  const inspection = await processVideoStep('inspect-video', videoId);
-
-  // 3. Detect faces
-  onProgress('Detecting faces...');
-  const faces = await processVideoStep('detect-faces', videoId);
-
-  // 4. Run Xception deepfake classification
-  onProgress('Running Xception deepfake classification...');
-  const classification = await processVideoStep(
-    'classify-video',
-    videoId
+const networkError = () =>
+  new ApiError(
+    `Cannot reach the VeriModal backend at ${API_BASE}. Start it with run_backend.bat (Windows) or python app.py, then try again.`,
+    { code: 'network' },
   );
 
-  // 5. Extract and analyze visual features
-  onProgress('Analyzing visual features...');
-  const visual = await processVideoStep('analyze-visual', videoId);
-
-  // 6. Extract audio and analyze it
-  let audio = null;
-  let audioFeatures = null;
-  let audioQuality = null;
-  let audioError = null;
-
+async function parseBody(response) {
   try {
-    onProgress('Extracting audio...');
-    audio = await processVideoStep('extract-audio', videoId);
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
 
-    onProgress('Analyzing audio features...');
-    audioFeatures = await processVideoStep(
-      'extract-audio-features',
-      videoId
-    );
-
-    onProgress('Analyzing audio quality...');
-    audioQuality = await processVideoStep(
-      'analyze-audio-quality',
-      videoId
-    );
+async function request(path, { method = 'GET', body, signal } = {}) {
+  let response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      method,
+      signal,
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
   } catch (error) {
-    audioError = error.message;
+    if (error?.name === 'AbortError') throw new ApiError('The request was cancelled.', { code: 'aborted' });
+    throw networkError();
   }
 
-  return {
-    upload,
-    videoId,
-    inspection,
-    faces,
-    classification,
-    visual,
-    audio,
-    audioFeatures,
-    audioQuality,
-    audioError,
-  };
+  const payload = await parseBody(response);
+  if (!response.ok || (payload && payload.status === 'error')) {
+    throw new ApiError(payload?.message || `The backend returned HTTP ${response.status}.`, {
+      status: response.status,
+      code: payload?.code || 'http_error',
+    });
+  }
+  return payload;
 }
+
+/** URL of an annotated frame image produced by the analysis. */
+export const evidenceFrameUrl = (videoId, filename) =>
+  `${API_BASE}/evidence/${encodeURIComponent(videoId)}/frame/${encodeURIComponent(filename)}`;
+
+/** URL of a face crop image produced by the analysis. */
+export const evidenceCropUrl = (videoId, filename) =>
+  `${API_BASE}/evidence/${encodeURIComponent(videoId)}/crop/${encodeURIComponent(filename)}`;
+
+export const getHealth = (options) => request('/health', options);
+
+export async function getEvaluation(options) {
+  const payload = await request('/evaluation', options);
+  return payload.data;
+}
+
+/**
+ * Upload a video and start its analysis in one request.
+ * Uses XMLHttpRequest because fetch cannot report upload progress.
+ * Resolves with the backend's "accepted" payload (includes video_id).
+ */
+export function submitAnalysis(file, { onUploadProgress = () => {}, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API_BASE}/analyze`);
+    xhr.responseType = 'json';
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        onUploadProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)));
+      }
+    };
+    xhr.onload = () => {
+      const payload = xhr.response;
+      if (xhr.status >= 200 && xhr.status < 300 && payload?.video_id) {
+        onUploadProgress(100);
+        resolve(payload);
+      } else {
+        reject(
+          new ApiError(payload?.message || `Upload failed (HTTP ${xhr.status}).`, {
+            status: xhr.status,
+            code: payload?.code || 'http_error',
+          }),
+        );
+      }
+    };
+    xhr.onerror = () => reject(networkError());
+    xhr.ontimeout = () => reject(new ApiError('The upload timed out.', { code: 'timeout' }));
+    xhr.onabort = () => reject(new ApiError('The upload was cancelled.', { code: 'aborted' }));
+
+    if (signal) {
+      if (signal.aborted) {
+        reject(new ApiError('The upload was cancelled.', { code: 'aborted' }));
+        return;
+      }
+      signal.addEventListener('abort', () => xhr.abort(), { once: true });
+    }
+
+    const form = new FormData();
+    form.append('video', file);
+    xhr.send(form);
+  });
+}
+
+export async function getAnalysisStatus(videoId, options) {
+  const payload = await request(`/analysis/${encodeURIComponent(videoId)}/status`, options);
+  return payload.data;
+}
+
+export async function getAnalysisResult(videoId, options) {
+  const payload = await request(`/analysis/${encodeURIComponent(videoId)}/result`, options);
+  return payload.data;
+}
+
+export const cancelAnalysis = (videoId) =>
+  request(`/analysis/${encodeURIComponent(videoId)}/cancel`, { method: 'POST' });
+
+/** Delete the uploaded video and everything generated from it. */
+export const deleteAnalysis = (videoId) =>
+  request(`/analysis/${encodeURIComponent(videoId)}`, { method: 'DELETE' });

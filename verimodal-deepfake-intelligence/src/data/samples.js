@@ -1,6 +1,6 @@
 /**
- * Predefined demo results. Nothing here comes from a model: these are fixed
- * sample reports used to drive the interface.
+ * Illustrative, fictional sample reports. Nothing here comes from a model or from
+ * a real dataset clip: these are fixed examples used to show the report layout.
  *
  * Scores: `overallScore` and `breakdown.*` are authenticity scores on a 0-100
  * scale (higher = more authentic). Segment times are in seconds.
@@ -15,7 +15,7 @@ export const SAMPLES = [
     id: 'press-briefing',
     title: 'Press Briefing',
     fileName: 'Press_Briefing_Clip_01.mp4',
-    source: 'FakeAVCeleb',
+    source: 'Illustrative sample',
     description: 'One speaker at a lectern, medium close-up, indoor lighting.',
     verdict: 'MANIPULATED',
     overallScore: 14.2,
@@ -56,7 +56,7 @@ export const SAMPLES = [
     id: 'campus-interview',
     title: 'Campus Interview',
     fileName: 'Campus_Interview_Real_02.mp4',
-    source: 'LAV-DF',
+    source: 'Illustrative sample',
     description: 'Two-person interview shot handheld in a corridor, natural light.',
     verdict: 'AUTHENTIC',
     overallScore: 96.4,
@@ -74,7 +74,7 @@ export const SAMPLES = [
     id: 'broadcast-segment',
     title: 'Broadcast Segment',
     fileName: 'Broadcast_Segment_03.mp4',
-    source: 'TVIL / AV-Deepfake1M',
+    source: 'Illustrative sample',
     description: 'News-desk presenter, studio lighting, lower-third graphics on screen.',
     verdict: 'MANIPULATED',
     overallScore: 27.8,

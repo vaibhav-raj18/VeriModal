@@ -1,8 +1,6 @@
-import { SAMPLES, DECISION_THRESHOLD } from '../data/samples.js';
+import { DECISION_THRESHOLD } from '../data/samples.js';
 import { MODALITY_ORDER } from '../data/modalities.js';
 import { clamp, hashString, mulberry32 } from './format.js';
-
-const round1 = (n) => Math.round(n * 10) / 10;
 
 const VIDEO_EXTENSIONS = ['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ogv', 'mpg', 'mpeg', '3gp'];
 
@@ -14,38 +12,18 @@ export function isVideoFile(file) {
   return !file.type && VIDEO_EXTENSIONS.includes(ext);
 }
 
-/**
- * There is no model behind this prototype, so a local upload is mapped to one of
- * the predefined sample profiles. The mapping is deterministic: the same file
- * always produces the same demo report.
- */
-export function pickProfileForFile(file) {
-  return SAMPLES[hashString(`${file.name}:${file.size}`) % SAMPLES.length];
-}
-
-/** Build the report object shown in the UI (and exported as JSON). */
-export function createReport({ profile, inputName, inputKind, actualDuration }) {
-  const baseDuration = profile.metadata.duration;
-  const useActual = inputKind === 'upload' && Number.isFinite(actualDuration) && actualDuration > 0;
-  const duration = useActual ? actualDuration : baseDuration;
-  const factor = duration / baseDuration;
-
-  // An uploaded clip can be any length, so stretch the profile's segment times to fit it.
-  const segments = profile.segments.map((segment) => {
-    if (factor === 1) return { ...segment };
-    const start = round1(segment.start * factor);
-    const end = Math.min(duration, Math.max(round1(segment.end * factor), start + 0.1));
-    return { ...segment, start, end };
-  });
+/** Build an ILLUSTRATIVE sample report. Nothing here inspects a video or runs a model. */
+export function createReport({ profile, inputName }) {
+  const duration = profile.metadata.duration;
+  const segments = profile.segments.map((segment) => ({ ...segment }));
 
   return {
     id: `${profile.id}-${Date.now()}`,
-    mode: 'demo',
+    mode: 'illustrative-sample',
     generatedAt: new Date().toISOString(),
-    input: { name: inputName, kind: inputKind },
+    input: { name: inputName, kind: 'sample' },
     profileId: profile.id,
     profileTitle: profile.title,
-    simulatedFromProfile: inputKind === 'upload',
     verdict: profile.verdict,
     overallScore: profile.overallScore,
     decisionThreshold: DECISION_THRESHOLD,

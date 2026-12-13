@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowDown, BadgeCheck, ChevronRight, Combine, Database, Gauge, Layers, Play, Search, SearchX, X } from 'lucide-react';
+import { ArrowDown, BadgeCheck, ChevronRight, Combine, Gauge, Layers, Play, Search, SearchX, Target, X } from 'lucide-react';
 import Alert from '../components/ui/Alert.jsx';
 import KpiCard from '../components/ui/KpiCard.jsx';
 import StatusIndicator from '../components/ui/StatusIndicator.jsx';
@@ -8,7 +8,7 @@ import { Badge, VerdictBadge } from '../components/ui/Badge.jsx';
 import ForensicTimeline from '../components/analysis/ForensicTimeline.jsx';
 import { MODALITIES, MODALITY_ORDER } from '../data/modalities.js';
 import { SAMPLES } from '../data/samples.js';
-import { DATASETS, SUMMARY } from '../data/benchmarks.js';
+import { describeVisualModel, useBackend } from '../context/BackendContext.jsx';
 import { filterSamples } from '../utils/analysis.js';
 import { cx } from '../utils/format.js';
 
@@ -21,6 +21,8 @@ const FILTERS = [
 const HERO_SAMPLE = SAMPLES[0];
 
 function Hero() {
+  const { status, health } = useBackend();
+  const model = describeVisualModel(health);
   return (
     <section className="hero" aria-labelledby="hero-title">
       <div className="hero__text">
@@ -34,7 +36,7 @@ function Hero() {
             Analyze a video
           </Link>
           <Link to="/benchmarks" className="btn btn--secondary btn--lg">
-            View benchmarks
+            View evaluation
           </Link>
         </div>
 
@@ -47,21 +49,27 @@ function Hero() {
               Interface: operational
             </li>
             <li>
-              <span className="status-dot status-dot--ok" aria-hidden="true" />
-              Inference backend: connected
+              <span className={cx('status-dot', status === 'online' ? 'status-dot--ok' : status === 'offline' ? 'status-dot--bad' : 'status-dot--warn')} aria-hidden="true" />
+              Analysis backend: {status === 'online' ? 'connected' : status === 'offline' ? 'not reachable' : 'checking'}
             </li>
+            {status === 'online' && (
+              <li>
+                <span className={cx('status-dot', model.tone === 'ok' ? 'status-dot--ok' : model.tone === 'danger' ? 'status-dot--bad' : 'status-dot--warn')} aria-hidden="true" />
+                {model.text}
+              </li>
+            )}
             <li>
-              <span className="status-dot status-dot--ok" aria-hidden="true" />
-              Sample library: {SAMPLES.length} clips loaded
+              <span className="status-dot status-dot--warn" aria-hidden="true" />
+              Sample reports: {SAMPLES.length} illustrative (fictional)
             </li>
           </ul>
         </div>
       </div>
 
-      <figure className="hero__preview card" aria-label="Example analysis result">
+      <figure className="hero__preview card" aria-label="Illustrative example, not a real analysis">
         <figcaption className="hero__preview-head">
           <div>
-            <p className="hero__preview-title">Example result</p>
+            <p className="hero__preview-title">Illustrative example (fictional data)</p>
             <p className="hero__preview-file">{HERO_SAMPLE.fileName}</p>
           </div>
           <VerdictBadge verdict={HERO_SAMPLE.verdict} />
@@ -77,7 +85,7 @@ function Hero() {
           caption={false}
         />
         <p className="hero__preview-foot">
-          {HERO_SAMPLE.segments.length} suspicious segments flagged across three signals. Open it in Video Analysis to see the details.
+          A made-up sample showing how flagged segments are laid out. It is not the result of analysing a video.
         </p>
       </figure>
     </section>
@@ -125,7 +133,7 @@ function ModelComposition() {
         </span>
         <div>
           <strong>Analysis and assessment</strong>
-<p>Combines the available analysis outputs to present classification results, extracted features and potentially suspicious video frames.</p>
+<p>Combines the findings with fixed, readable rules. Audio and sync findings are reported alongside, and never change the assessment.</p>
         </div>
       </div>
 
@@ -134,9 +142,9 @@ function ModelComposition() {
       </div>
 
       <ul className="composition__outputs" aria-label="Outputs">
-  <li>Visual authenticity classification</li>
-  <li>Frame-level suspicious region identification</li>
-  <li>Audio quality and acoustic feature analysis</li>
+  <li>Assessment with evidence strength, reasons and caveats</li>
+  <li>Flagged frames with timestamps and annotated evidence</li>
+  <li>Audio quality findings and detector availability</li>
 </ul>
     </section>
   );
@@ -157,10 +165,10 @@ function SampleLibrary() {
     <section className="card library" aria-labelledby="library-title">
       <header className="card__head">
         <h2 id="library-title" className="card__title-lg">
-          Sample analysis library
+          Illustrative sample reports
         </h2>
         <span className="card__hint" aria-live="polite">
-          {results.length} of {SAMPLES.length} clips
+          {results.length} of {SAMPLES.length} samples
         </span>
       </header>
 
@@ -168,14 +176,14 @@ function SampleLibrary() {
         <div className="search-field">
           <Search size={17} aria-hidden="true" />
           <label htmlFor="library-search" className="sr-only">
-            Search sample clips
+            Search sample reports
           </label>
           <input
             id="library-search"
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search by name, file, dataset or verdict"
+            placeholder="Search by name, file or verdict"
             autoComplete="off"
           />
           {query && (
@@ -240,6 +248,31 @@ function SampleLibrary() {
   );
 }
 
+function KeyFigures() {
+  const { status, evaluation } = useBackend();
+  const metrics = evaluation?.metrics;
+  const measured = status === 'online' && metrics;
+  const where = measured ? `On ${evaluation.n_samples} held-out ${evaluation.unit ?? 'items'}` : status === 'offline' ? 'Backend not reachable' : 'No held-out evaluation yet';
+  return (
+    <section className="kpi-grid" aria-label="Key figures">
+      <KpiCard
+        icon={BadgeCheck}
+        label="Measured accuracy"
+        value={measured && metrics.accuracy !== null ? `${(metrics.accuracy * 100).toFixed(1)}%` : 'Not measured'}
+        caption={where}
+      />
+      <KpiCard
+        icon={Gauge}
+        label="Measured ROC AUC"
+        value={measured && metrics.roc_auc !== null ? metrics.roc_auc.toFixed(3) : 'Not measured'}
+        caption={where}
+      />
+      <KpiCard icon={Layers} label="Signals reported" value="3" caption="Visual classifier, audio quality, preliminary A/V sync" />
+      <KpiCard icon={Target} label="Project accuracy target" value="≥ 90%" caption="A goal, not a measured result" />
+    </section>
+  );
+}
+
 export default function Overview() {
   return (
     <>
@@ -247,12 +280,7 @@ export default function Overview() {
 
       
 
-      <section className="kpi-grid" aria-label="Key figures">
-        <KpiCard icon={Gauge} label="Best benchmark AUC" value={SUMMARY.bestAuc.toFixed(3)} caption={`On ${SUMMARY.bestDataset}`} />
-        <KpiCard icon={BadgeCheck} label="Benchmark accuracy" value={`${SUMMARY.accuracy.toFixed(1)}%`} caption="Full multimodal model" />
-        <KpiCard icon={Layers} label="Modalities analyzed" value={SUMMARY.modalities} caption="Visual, audio and lip-sync" />
-        <KpiCard icon={Database} label="Evaluation datasets" value={SUMMARY.datasets} caption={DATASETS.map((d) => d.name).join(', ')} />
-      </section>
+      <KeyFigures />
 
       <div className="overview-grid">
         <ModelComposition />

@@ -25,16 +25,10 @@ export default function AuthenticityReport({ report, activeSegmentId, onShowOnTi
         </button>
       </header>
 
-      {report.simulatedFromProfile ? (
-        <Alert tone="info" title="Your file was not inspected">
-          No model runs in this prototype, so uploads are matched to one of the predefined sample reports. This one reuses the
-          profile of “{report.profileTitle}”, with segment times fitted to your clip’s length when the browser can read it.
-        </Alert>
-      ) : (
-        <Alert tone="info" title="Predefined sample report">
-          This result is fixed demo data for the selected sample. No model inference was run.
-        </Alert>
-      )}
+      <Alert tone="warning" title="Illustrative sample report, not a model result">
+        This is fixed, fictional demo data. No video was analysed and no model was run. Upload a video to get a real analysis from the
+        VeriModal backend.
+      </Alert>
 
       <div className="report__summary">
         <div className="card score-card">

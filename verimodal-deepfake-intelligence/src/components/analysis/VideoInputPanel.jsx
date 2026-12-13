@@ -8,6 +8,7 @@ export default function VideoInputPanel({
   selectedSampleId,
   upload,
   running,
+  backendOnline = true,
   onSelectSample,
   onUpload,
   onClearUpload,
@@ -61,7 +62,7 @@ export default function VideoInputPanel({
         >
           <Upload size={20} aria-hidden="true" />
           <span className="dropzone__title">Choose a video file</span>
-          <span className="dropzone__hint">or drop one here. It stays in your browser.</span>
+          <span className="dropzone__hint">or drop one here. It is sent to the VeriModal backend you are running, not to a third party.</span>
         </button>
 
         {upload && (
@@ -82,7 +83,8 @@ export default function VideoInputPanel({
       </div>
 
       <fieldset className="input-panel__block sample-picker" disabled={running}>
-        <legend className="label">Or use a sample</legend>
+        <legend className="label">Or open an illustrative sample report</legend>
+        <p className="sample-picker__note">Fixed, fictional demo data. Nothing is analysed and no model runs.</p>
         <div className="sample-picker__list">
           {samples.map((sample) => {
             const checked = !upload && sample.id === selectedSampleId;
@@ -108,10 +110,20 @@ export default function VideoInputPanel({
         </div>
       </fieldset>
 
-      <button type="button" className="btn btn--primary btn--lg btn--block" onClick={onRun} disabled={running}>
+      <button
+        type="button"
+        className="btn btn--primary btn--lg btn--block"
+        onClick={onRun}
+        disabled={running || (Boolean(upload) && !backendOnline)}
+      >
         {running ? <Spinner size={18} /> : <Play size={18} aria-hidden="true" />}
-        {running ? 'Analyzing…' : 'Run Demo Analysis'}
+        {running ? 'Analyzing…' : upload ? 'Analyze video' : 'View sample report'}
       </button>
+      {upload && !backendOnline && (
+        <p className="sample-picker__note" role="status">
+          The backend is offline, so this video cannot be analysed yet.
+        </p>
+      )}
     </section>
   );
 }
