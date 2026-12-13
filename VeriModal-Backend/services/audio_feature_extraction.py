@@ -1,7 +1,6 @@
 
 from pathlib import Path
 
-import librosa
 import numpy as np
 
 from config import PROCESSED_FOLDER
@@ -11,6 +10,14 @@ def extract_audio_features(video_id):
     """
     Extract basic acoustic features from an extracted WAV file.
     """
+
+    try:
+        import librosa
+    except ImportError as error:
+        raise RuntimeError(
+            "librosa is required for acoustic feature extraction. "
+            "Install it with: pip install librosa"
+        ) from error
 
     audio_path = (
         PROCESSED_FOLDER

@@ -1,346 +1,402 @@
-﻿from pathlib import Path
+﻿"""Xception deepfake classifier (CPU inference).
+
+Design notes
+------------
+* ``torch`` / ``timm`` are imported lazily, so the API starts and reports a
+  clear status when they are missing instead of crashing at import time.
+* The model is created once and cached.
+* Preprocessing settings (input size, normalisation, class order) are taken
+  from the checkpoint when it stores them; otherwise they fall back to the
+  defaults in ``config.py`` and the result is labelled "unverified". The
+  source of every setting is exposed through :func:`get_model_status`.
+* Nothing here measures or asserts accuracy. See ``model_validation.py``.
+"""
+
+import json
+import re
 import threading
+from importlib.util import find_spec
 
 import cv2
 import numpy as np
-import timm
-import torch
-import re
+
+from config import (
+    CLASSIFIER_BATCH_SIZE,
+    EXPECTED_CHECKPOINT_SIZE_BYTES,
+    FAKE_CLASS_INDEX,
+    FRAME_FLAG_THRESHOLD,
+    MODEL_INPUT_SIZE,
+    MODEL_NORM_MEAN,
+    MODEL_NORM_STD,
+    MODEL_PATH,
+    PROCESSED_FOLDER,
+    TORCH_THREADS,
+)
+from services.face_detection import load_detections
+from services.model_validation import get_validation_status
+
+ARCHITECTURE = "legacy_xception"
+
+_lock = threading.Lock()
+_state = {
+    "model": None,
+    "settings": None,
+    "error": None,
+}
+_override = None  # test hook: callable(list[np.ndarray]) -> list[float fake prob 0-1]
 
 
-from config import BASE_DIR, PROCESSED_FOLDER
+def set_classifier_override(function):
+    """Install a stand-in classifier. FOR AUTOMATED TESTS ONLY.
+
+    Results produced with an override are labelled ``mode: 'test-stub'``.
+    """
+    global _override
+    _override = function
 
 
-MODEL_PATH = BASE_DIR / "models" / "xception_model.pt"
-MIN_FACE_SIZE = 64
-IMAGE_SIZE = 224
-SUSPICIOUS_FRAME_THRESHOLD = 50.0
+def reset_classifier_cache():
+    with _lock:
+        _state.update({"model": None, "settings": None, "error": None})
 
-_model = None
-_model_lock = threading.Lock()
+
+# ------------------------------------------------------------ checkpoint --
+def _find_state_dict(checkpoint):
+    """Locate the state dict inside a checkpoint object."""
+    if not isinstance(checkpoint, dict):
+        raise ValueError("Checkpoint is not a dictionary.")
+    for key in ("model_state", "state_dict", "model_state_dict", "model"):
+        value = checkpoint.get(key)
+        if isinstance(value, dict) and value:
+            return value, key
+    # A bare state dict: every value is a tensor.
+    values = list(checkpoint.values())
+    if values and all(hasattr(v, "shape") for v in values):
+        return checkpoint, "<root>"
+    raise ValueError(
+        "No model weights found. Top-level keys: "
+        f"{sorted(map(str, checkpoint.keys()))[:20]}"
+    )
+
+
+def _read_checkpoint_settings(checkpoint):
+    """Extract preprocessing metadata the checkpoint may carry.
+
+    Returns (settings, sources). Only well-formed values are accepted.
+    """
+    settings = {
+        "input_size": MODEL_INPUT_SIZE,
+        "mean": list(MODEL_NORM_MEAN),
+        "std": list(MODEL_NORM_STD),
+        "fake_class_index": FAKE_CLASS_INDEX,
+    }
+    sources = {key: "default (unverified)" for key in settings}
+
+    if not isinstance(checkpoint, dict):
+        return settings, sources
+
+    for key in ("img_size", "image_size", "input_size"):
+        value = checkpoint.get(key)
+        if isinstance(value, (list, tuple)) and value:
+            value = value[0]
+        if isinstance(value, int) and 64 <= value <= 1024:
+            settings["input_size"] = value
+            sources["input_size"] = f"checkpoint['{key}']"
+            break
+
+    for target, keys in (("mean", ("mean", "norm_mean")), ("std", ("std", "norm_std"))):
+        for key in keys:
+            value = checkpoint.get(key)
+            if isinstance(value, (list, tuple)) and len(value) == 3:
+                try:
+                    settings[target] = [float(v) for v in value]
+                    sources[target] = f"checkpoint['{key}']"
+                    break
+                except (TypeError, ValueError):
+                    continue
+
+    # Class order: {'fake': 0, 'real': 1} style mappings or ordered name lists.
+    mapping = checkpoint.get("class_to_idx")
+    names = checkpoint.get("class_names") or checkpoint.get("classes")
+    if isinstance(mapping, dict) and {"fake", "real"} <= {str(k).lower() for k in mapping}:
+        lowered = {str(k).lower(): v for k, v in mapping.items()}
+        if lowered["fake"] in (0, 1):
+            settings["fake_class_index"] = int(lowered["fake"])
+            sources["fake_class_index"] = "checkpoint['class_to_idx']"
+    elif isinstance(names, (list, tuple)) and len(names) == 2:
+        lowered = [str(n).lower() for n in names]
+        if "fake" in lowered:
+            settings["fake_class_index"] = lowered.index("fake")
+            sources["fake_class_index"] = "checkpoint class names"
+
+    return settings, sources
+
+
+def _capabilities():
+    return {
+        "torch": find_spec("torch") is not None,
+        "timm": find_spec("timm") is not None,
+    }
+
+
+def get_model_status():
+    """Describe the model without loading it (safe for /api/health)."""
+    caps = _capabilities()
+    exists = MODEL_PATH.exists()
+    size = MODEL_PATH.stat().st_size if exists else None
+
+    status = {
+        "architecture": ARCHITECTURE,
+        "checkpoint_path": str(MODEL_PATH),
+        "checkpoint_present": exists,
+        "checkpoint_size_bytes": size,
+        "checkpoint_size_matches_expected": (
+            size == EXPECTED_CHECKPOINT_SIZE_BYTES if exists else None
+        ),
+        "dependencies": caps,
+        "loaded": _state["model"] is not None,
+        "mode": "test-stub" if _override else "checkpoint",
+        "load_error": _state["error"],
+        "settings": _state["settings"],
+        "validation": get_validation_status(),
+    }
+
+    if _override:
+        status["available"] = True
+        status["unavailable_reason"] = None
+    elif not (caps["torch"] and caps["timm"]):
+        status["available"] = False
+        status["unavailable_reason"] = (
+            "PyTorch and/or timm are not installed in this Python environment."
+        )
+    elif not exists:
+        status["available"] = False
+        status["unavailable_reason"] = (
+            f"Checkpoint not found at {MODEL_PATH}. See docs/MODEL_SETUP.md."
+        )
+    elif _state["error"]:
+        status["available"] = False
+        status["unavailable_reason"] = _state["error"]
+    else:
+        status["available"] = True
+        status["unavailable_reason"] = None
+    return status
 
 
 def load_classifier():
-    """Load Xception once and reuse it for subsequent predictions."""
+    """Load the Xception checkpoint once and reuse it."""
+    if _state["model"] is not None:
+        return _state["model"]
 
-    global _model
-
-    if _model is not None:
-        return _model
-
-    with _model_lock:
-        if _model is not None:
-            return _model
+    with _lock:
+        if _state["model"] is not None:
+            return _state["model"]
 
         if not MODEL_PATH.exists():
-            raise FileNotFoundError(
-                f"Xception checkpoint not found: {MODEL_PATH}"
-            )
+            raise FileNotFoundError(f"Xception checkpoint not found: {MODEL_PATH}")
 
-        torch.set_num_threads(2)
+        try:
+            import timm
+            import torch
+        except ImportError as error:
+            raise RuntimeError(
+                "PyTorch and timm are required for visual classification. "
+                "Install them with pip (see backend README)."
+            ) from error
 
-        model = timm.create_model(
-            "legacy_xception",
-            pretrained=False,
-            num_classes=2
-        )
+        try:
+            torch.set_num_threads(TORCH_THREADS)
 
-        checkpoint = torch.load(
-            MODEL_PATH,
-            map_location="cpu",
-            weights_only=True
-        )
+            checkpoint = torch.load(MODEL_PATH, map_location="cpu", weights_only=True)
+            state_dict, state_key = _find_state_dict(checkpoint)
+            state_dict = {
+                (k[7:] if k.startswith("module.") else k): v
+                for k, v in state_dict.items()
+            }
 
-        model.load_state_dict(
-            checkpoint["model_state"],
-            strict=True
-        )
+            classifier_weight = state_dict.get("fc.weight")
+            if classifier_weight is not None and classifier_weight.shape[0] != 2:
+                raise ValueError(
+                    f"Checkpoint classifier has {classifier_weight.shape[0]} outputs; "
+                    "this application expects 2 (real/fake)."
+                )
 
-        model.eval()
-        _model = model
+            model = timm.create_model(ARCHITECTURE, pretrained=False, num_classes=2)
+            result = model.load_state_dict(state_dict, strict=False)
+            if result.missing_keys or result.unexpected_keys:
+                raise ValueError(
+                    "Checkpoint does not match the architecture. "
+                    f"Missing keys: {list(result.missing_keys)[:5]} "
+                    f"(+{max(0, len(result.missing_keys) - 5)} more); "
+                    f"unexpected keys: {list(result.unexpected_keys)[:5]} "
+                    f"(+{max(0, len(result.unexpected_keys) - 5)} more)."
+                )
+            model.eval()
 
-    return _model
+            settings, sources = _read_checkpoint_settings(checkpoint)
+            settings["sources"] = sources
+            settings["weights_key"] = state_key
+            _state["settings"] = settings
+            _state["model"] = model
+            _state["error"] = None
+        except Exception as error:
+            _state["error"] = f"{type(error).__name__}: {error}"
+            raise
 
-
-def preprocess_face(image):
-    """Convert an OpenCV face crop into the model's expected tensor."""
-
-    image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-    image = cv2.resize(
-        image,
-        (IMAGE_SIZE, IMAGE_SIZE),
-        interpolation=cv2.INTER_LINEAR
-    )
-
-    image = image.astype(np.float32) / 255.0
-
-    image = np.transpose(image, (2, 0, 1))
-
-    tensor = torch.from_numpy(image)
-
-    mean = torch.tensor(
-        [0.485, 0.456, 0.406],
-        dtype=torch.float32
-    ).view(3, 1, 1)
-
-    std = torch.tensor(
-        [0.229, 0.224, 0.225],
-        dtype=torch.float32
-    ).view(3, 1, 1)
-
-    return ((tensor - mean) / std).unsqueeze(0)
+    return _state["model"]
 
 
-def classify_video_faces(video_id):
-    
-    """Classify detected face crops and aggregate their model scores."""
+# ------------------------------------------------------------ inference --
+def preprocess_faces(crops_bgr, settings):
+    """BGR crops -> normalised float32 NCHW numpy batch.
 
-    crops_folder = (
-        PROCESSED_FOLDER
-        / video_id
-        / "face_detection"
-        / "face_crops"
-    )
+    PIL bilinear resizing is used because it matches torchvision's
+    ``transforms.Resize`` on PIL images (the path used by test_xception.py).
+    """
+    from PIL import Image
 
-    if not crops_folder.exists():
-        raise FileNotFoundError(
-            "Face crops not found. Run face detection first."
-        )
+    size = settings["input_size"]
+    mean = np.asarray(settings["mean"], dtype=np.float32).reshape(1, 3, 1, 1)
+    std = np.asarray(settings["std"], dtype=np.float32).reshape(1, 3, 1, 1)
 
-    crop_files = sorted(crops_folder.glob("*.jpg"))
+    batch = []
+    for crop in crops_bgr:
+        rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
+        resized = np.asarray(
+            Image.fromarray(rgb).resize((size, size), Image.BILINEAR),
+            dtype=np.float32,
+        ) / 255.0
+        batch.append(np.transpose(resized, (2, 0, 1)))
+    array = np.stack(batch, axis=0)
+    return (array - mean) / std
 
-    if not crop_files:
-        raise ValueError(
-            "No face crops available for classification."
-        )
+
+def predict_fake_probabilities(crops_bgr):
+    """Fake probability (0-1) for each crop. Batched; CPU only."""
+    if not crops_bgr:
+        return []
+
+    if _override is not None:
+        return [float(p) for p in _override(crops_bgr)]
 
     model = load_classifier()
+    import torch
 
-    predictions = []
-    skipped_crops = []
+    settings = _state["settings"]
+    fake_index = settings["fake_class_index"]
+    probabilities = []
 
-    person_groups = {}
-
-
-    for crop_path in crop_files:
-
-        image = cv2.imread(str(crop_path))
-
-        if image is None:
-            skipped_crops.append({
-                "filename": crop_path.name,
-                "reason": "Unable to read image."
-            })
-            continue
-
-        height, width = image.shape[:2]
-
-        if min(height, width) < MIN_FACE_SIZE:
-            skipped_crops.append({
-                "filename": crop_path.name,
-                "reason": "Face crop is smaller than 64 pixels."
-            })
-            continue
-
-        input_tensor = preprocess_face(image)
-
+    for start in range(0, len(crops_bgr), CLASSIFIER_BATCH_SIZE):
+        chunk = crops_bgr[start:start + CLASSIFIER_BATCH_SIZE]
+        batch = torch.from_numpy(preprocess_faces(chunk, settings))
         with torch.inference_mode():
-            output = model(input_tensor)
-            probabilities = torch.softmax(output, dim=1)[0]
+            soft = torch.softmax(model(batch), dim=1)
+        probabilities.extend(float(p) for p in soft[:, fake_index].tolist())
 
-        real_probability = float(probabilities[0].item())
-        fake_probability = float(probabilities[1].item())
-
-        prediction = (
-            "FAKE"
-            if fake_probability >= 0.5
-            else "REAL"
-        )
-
-        frame_name = crop_path.name.split("_face_")[0]
-        frame_name = frame_name.replace("crop_", "") + ".jpg"
-
-        predictions.append({
-            "filename": crop_path.name,
-            "frame": frame_name,
-            "prediction": prediction,
-            "real_probability": round(real_probability * 100, 2),
-            "fake_probability": round(fake_probability * 100, 2),
-            "input_dimensions": {
-                "width": width,
-                "height": height
-            }
-        })
-
-        match = re.search(r"_face_(\d+)", crop_path.stem)
-
-        face_slot = (
-            match.group(1)
-            if match
-            else "unknown"
-        )
-
-        person_groups.setdefault(face_slot, []).append(
-            fake_probability * 100
-        )
+    return probabilities
 
 
-    if not predictions:
-        raise ValueError(
-            "No usable face crops were available for classification."
-        )
-            # ---------- Frame-level suspiciousness analysis ----------
+def _crop_sort_key(path):
+    match = re.search(r"frame_(\d+)_face_(\d+)", path.stem)
+    return (int(match.group(1)), int(match.group(2))) if match else (10**9, 0)
 
-    frame_folder = PROCESSED_FOLDER / video_id
-    frame_files = sorted(frame_folder.glob("frame_*.jpg"))
 
-    # Create an entry for every extracted frame.
-    frame_groups = {
-        frame_path.name: {
-            "predictions": [],
-            "skipped": 0
-        }
-        for frame_path in frame_files
-    }
+def classify_video_faces(video_id, progress=None):
+    """Classify every saved face crop of a video and summarise per frame.
 
-    # Group successful predictions by their original frame.
-    for item in predictions:
-        frame_groups.setdefault(
-            item["frame"],
-            {"predictions": [], "skipped": 0}
-        )
+    Uses ``detections.json`` (written by face detection) when available, so
+    quality flags and boxes are preserved; otherwise falls back to the crop
+    files alone.
+    """
+    from services.visual_aggregation import summarize_visual
 
-        frame_groups[item["frame"]]["predictions"].append(item)
+    crops_folder = PROCESSED_FOLDER / video_id / "face_detection" / "face_crops"
+    if not crops_folder.exists():
+        raise FileNotFoundError("Face crops not found. Run face detection first.")
 
-    # Also account for face crops skipped during classification.
-    for item in skipped_crops:
-        frame_name = item["filename"].split("_face_")[0]
-        frame_name = frame_name.replace("crop_", "") + ".jpg"
+    crop_files = sorted(crops_folder.glob("*.jpg"), key=_crop_sort_key)
+    if not crop_files:
+        raise ValueError("No face crops available for classification.")
 
-        frame_groups.setdefault(
-            frame_name,
-            {"predictions": [], "skipped": 0}
-        )
+    detections = load_detections(video_id)
+    if detections is None:
+        detections = _detections_from_crop_files(crop_files)
 
-        frame_groups[frame_name]["skipped"] += 1
+    scores = {}
+    pending, pending_ids = [], []
+    skipped = []
 
-    frame_results = []
+    for frame_entry in detections["results"]:
+        for face in frame_entry["faces"]:
+            quality = face.get("quality", {})
+            if quality and not quality.get("classifiable", True):
+                skipped.append({
+                    "filename": face["crop_filename"],
+                    "reason": "Face crop is smaller than "
+                              f"{quality.get('min_side_px', '?')} px side limit.",
+                })
+                continue
+            image = cv2.imread(str(crops_folder / face["crop_filename"]))
+            if image is None:
+                skipped.append({
+                    "filename": face["crop_filename"],
+                    "reason": "Unable to read image.",
+                })
+                continue
+            pending.append(image)
+            pending_ids.append(face["crop_filename"])
 
-    for frame_name, group in frame_groups.items():
+    done = 0
+    for start in range(0, len(pending), CLASSIFIER_BATCH_SIZE):
+        chunk = pending[start:start + CLASSIFIER_BATCH_SIZE]
+        probabilities = predict_fake_probabilities(chunk)
+        for name, probability in zip(pending_ids[start:start + len(chunk)], probabilities):
+            scores[name] = probability
+        done += len(chunk)
+        if progress:
+            progress(done, len(pending))
 
-        face_predictions = group["predictions"]
-
-        if not face_predictions:
-            frame_results.append({
-                "frame": frame_name,
-                "annotated_filename": f"detected_{frame_name}",
-                "faces_detected": group["skipped"],
-                "faces_classified": 0,
-                "faces_skipped": group["skipped"],
-                "average_fake_probability": None,
-                "status": "NOT_ANALYZED",
-                "reason": "No usable face predictions available."
-            })
-            continue
-
-        average_fake = sum(
-            face["fake_probability"]
-            for face in face_predictions
-        ) / len(face_predictions)
-
-        average_fake = round(average_fake, 2)
-
-        status = (
-            "FLAGGED"
-            if average_fake >= SUSPICIOUS_FRAME_THRESHOLD
-            else "NOT_FLAGGED"
-        )
-
-        frame_results.append({
-            "frame": frame_name,
-            "annotated_filename": f"detected_{frame_name}",
-            "faces_detected": (
-                len(face_predictions) + group["skipped"]
-            ),
-            "faces_classified": len(face_predictions),
-            "faces_skipped": group["skipped"],
-            "average_fake_probability": average_fake,
-            "status": status,
-            "reason": (
-                "Frame exceeded the experimental suspiciousness threshold."
-                if status == "FLAGGED"
-                else "Frame remained below the experimental threshold."
-            )
-        })
-
-    suspicious_frames = sorted(
-        [
-            frame for frame in frame_results
-            if frame["status"] == "FLAGGED"
-        ],
-        key=lambda item: item["average_fake_probability"],
-        reverse=True
-    )
-
-    average_fake_probability = sum(
-        item["fake_probability"] for item in predictions
-    ) / len(predictions)
-
-    average_real_probability = 100 - average_fake_probability
-
-    
-    video_assessment = "INCONCLUSIVE"
-
-    person_summary = []
-
-    for face_slot, scores in sorted(person_groups.items()):
-        person_summary.append({
-        "face_slot": face_slot,
-        "faces_analyzed": len(scores),
-        "average_fake_probability": round(
-            sum(scores) / len(scores), 2
-        ),
-        "minimum_fake_probability": round(min(scores), 2),
-        "maximum_fake_probability": round(max(scores), 2)
-    })
-
-    return {
+    summary = summarize_visual(detections, scores, skipped)
+    summary.update({
         "video_id": video_id,
         "model": "Xception",
-        "architecture": "timm legacy_xception",
-        "model_checkpoint": "xception_model.pt",
-        "input_size": IMAGE_SIZE,
+        "architecture": f"timm {ARCHITECTURE}",
+        "model_checkpoint": MODEL_PATH.name,
+        "model_mode": "test-stub" if _override else "checkpoint",
+        "model_settings": _state["settings"],
         "classification_performed": True,
-        "aggregation_method": "Arithmetic mean of face-crop fake probabilities",
-        "video_assessment": video_assessment,
-        "average_fake_probability": round(
-            average_fake_probability, 2
-        ),
-        "average_real_probability": round(
-            average_real_probability, 2
-        ),
-        "faces_classified": len(predictions),
-        "faces_skipped": len(skipped_crops),
-        "predictions": predictions,
-        "skipped_crops": skipped_crops,
-        "limitations": [
-            "Face crops are extracted using MTCNN.",
-"Predictions can vary substantially across faces and frames.",
-"Model scores are not calibrated authenticity probabilities.",
-        ],
-        "frame_localization": {
-            "performed": True,
-            "method": "Average fake probability of classified face crops per frame",
-            "threshold": SUSPICIOUS_FRAME_THRESHOLD,
-            "frames_analyzed": len(frame_results),
-            "frames_flagged": len(suspicious_frames),
-            "frames": frame_results,
-            "suspicious_frames": suspicious_frames
-        },
-          "person_summary": person_summary,
-"assessment_note": (
-    "Experimental model scores only. "
-    "A reliable REAL or FAKE verdict cannot be established "
-    "without further model validation."
-),      
+        "frame_flag_threshold": FRAME_FLAG_THRESHOLD,
+    })
+    return summary
+
+
+def _detections_from_crop_files(crop_files):
+    """Rebuild a minimal detections structure from crop file names."""
+    frames = {}
+    for path in crop_files:
+        match = re.search(r"crop_(frame_\d+)_face_(\d+)", path.stem)
+        if not match:
+            continue
+        frame_name = f"{match.group(1)}.jpg"
+        frames.setdefault(frame_name, []).append({
+            "face_id": f"{match.group(1)}_face_{match.group(2)}",
+            "crop_filename": path.name,
+            "track_id": int(match.group(2)),
+            "quality": {},
+        })
+    return {
+        "results": [
+            {
+                "frame": name,
+                "faces": faces,
+                "face_count": len(faces),
+                "annotated_filename": f"detected_{name}",
+            }
+            for name, faces in sorted(frames.items())
+        ]
     }
+
+
+# Kept so a JSON-serialisable copy of the settings can be embedded in reports.
+def settings_as_json():
+    return json.loads(json.dumps(_state["settings"])) if _state["settings"] else None
