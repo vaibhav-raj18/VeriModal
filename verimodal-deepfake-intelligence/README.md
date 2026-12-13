@@ -1,73 +1,57 @@
-# VeriModal Deepfake Intelligence (frontend prototype)
+# VeriModal Deepfake Intelligence (interface)
 
-A dark, responsive dashboard for a multimodal deepfake-detection research project. It is **frontend only**:
-every score, segment and benchmark is predefined demo data, and sign-in is simulated in React state.
-No ML backend is needed or included.
+The React interface for the VeriModal backend. It uploads a video, shows real analysis progress,
+and renders the backend's report: assessment, evidence strength, flagged frames with annotated
+images and face crops, audio quality, preliminary audio-visual consistency, and technical details.
 
-Built with React 18, Vite 5, React Router 6 and Lucide React. Plain CSS, no UI framework.
+It contains **no simulated predictions**. If the backend is offline or the visual model or its
+checkpoint is missing, the interface says so and does not invent a result. A few *illustrative sample
+reports* remain for design review; they are labelled "Illustrative sample report, not a model result"
+wherever they appear.
 
-## Run it in VS Code
+Built with React 18, Vite 5, React Router 6 and Lucide React; plain CSS.
 
-Requires Node.js 18 or newer.
+## Run it
 
-1. Unzip the folder and open it in VS Code (File > Open Folder).
-2. Open the integrated terminal (Ctrl+`) and run:
+Requires Node.js 18 or newer and the [backend](../VeriModal-Backend/README.md) running on
+<http://127.0.0.1:5000>.
 
-   ```bash
-   npm install
-   npm run dev
-   ```
-
-3. Open the address it prints, normally <http://localhost:5173>.
-
-Other scripts: `npm run build` (production build into `dist/`) and `npm run preview` (serve that build on port 4173).
-
-## What is where
-
-| Area | Spec item | Files |
-| --- | --- | --- |
-| Overview | Intro, status, demo badge, CTA, 4 KPI cards, model composition, searchable sample library | `src/pages/Overview.jsx` |
-| Video Analysis | Upload (`video/*`), 3 samples, Run Demo Analysis, loading + notifications, metadata, score, report, segments | `src/pages/VideoAnalysis.jsx`, `src/components/analysis/*` |
-| Research Benchmarks | Dataset table (AUC, accuracy, pAUC, EER, AP@50), metric definitions, modality ablation | `src/pages/Benchmarks.jsx` |
-| Methodology | 4-stage pipeline, prototype disclaimer | `src/pages/Methodology.jsx` |
-| Account | Sign in / Sign up toggle, simulated auth, avatar, sign out | `src/pages/Account.jsx`, `src/context/AuthContext.jsx` |
-| Global UI | Sidebar with active highlight, mobile drawer, breadcrumbs, footer notice, toasts, dismissible alerts | `src/components/layout/*`, `src/components/ui/*`, `src/context/ToastContext.jsx` |
-
-## Editing the demo data
-
-- **Sample videos and their reports:** `src/data/samples.js` (scores, breakdowns, segments, metadata).
-- **Benchmark numbers:** `src/data/benchmarks.js`.
-- **Pipeline stages and the labels shown while "analyzing":** `src/data/pipeline.js`.
-- **Colours and fonts:** the tokens at the top of `src/styles/tokens.css`.
-
-## Things worth knowing
-
-- **Uploads are not analyzed.** A local file is previewed in the browser and its name, size and (when readable) duration
-  are shown. The demo analysis then maps it, deterministically by name and size, to one of the three predefined reports,
-  and the report says so. Segment times are scaled to the clip's real length.
-- **Placeholder metrics.** AUC and accuracy come from the specification. The pAUC, EER and AP@50 columns are illustrative
-  values so the table is complete, and the page says so. Replace them in `src/data/benchmarks.js` when you have real results.
-- **AP@50** is defined in the app as average precision of segment localization at 50% overlap. Change the wording in
-  `benchmarks.js` if your project defines it differently.
-- **Simulated auth.** Accounts exist only in memory. Reloading the page signs you out and forgets new accounts.
-  A demo account is pre-registered: `demo@verimodal.dev` / `verimodal123`. Sign-in asks for email and password;
-  sign-up collects full name, USN, email and password.
-- **Timeline traces are illustrative.** The bars in the forensic timeline are generated from the modality scores and the
-  flagged segments (with seeded variation). They show where each signal dips, not measured values.
-- **Connecting a real model later:** replace `createReport` in `src/utils/analysis.js` with a call to your API and keep
-  the returned object shape.
-
-## Project layout
-
+```bat
+npm install
+npm run dev
 ```
-src/
-  components/
-    analysis/   timeline, report, segments, input panel, progress
-    layout/     app shell, sidebar, mobile drawer, top bar, breadcrumbs, footer
-    ui/         badges, meters, score ring, alerts, KPI card, avatar
-  context/      toast notifications, simulated auth
-  data/         samples, benchmarks, pipeline, navigation
-  pages/        Overview, VideoAnalysis, Benchmarks, Methodology, Account, NotFound
-  styles/       tokens, base, layout, components, analysis, pages
-  utils/        formatting helpers, report building
-```
+
+Open <http://localhost:5173>. Other scripts: `npm run build` (output in `dist/`) and `npm run preview` (port 4173).
+
+To point at a different backend, copy `.env.example` to `.env` and set `VITE_API_BASE_URL`
+(including the `/api` suffix), then restart `npm run dev`. The backend must list the interface's
+origin in `VERIMODAL_CORS_ORIGINS`.
+
+## Pages
+
+| Route | Content |
+| --- | --- |
+| `/` Overview | Live backend/model status, measured figures (or "Not measured"), sample library |
+| `/video-analysis` | Upload, progress with cancel, report tabs (Overview, Frames, Audio and sync, Technical), export JSON, delete uploaded data |
+| `/benchmarks` ("Model Evaluation") | Measured results from the backend's evaluation report, or an empty state explaining how to produce one |
+| `/methodology` | How the analysis works and what it cannot do |
+
+## Source map
+
+| Path | Role |
+| --- | --- |
+| `src/services/api.js` | The only module that calls the backend (XHR upload with progress, polling, evidence URLs) |
+| `src/hooks/useAnalysisJob.js` | Upload and polling state machine (idle, uploading, analyzing, done, failed, cancelled) |
+| `src/context/BackendContext.jsx` | Backend health and evaluation status for every page |
+| `src/components/analysis/BackendReport.jsx` | Renders result schema 2.0 |
+| `src/components/analysis/AnalysisProgress.jsx` | Real stages, percent, message, cancel |
+| `src/pages/*`, `src/components/ui/*`, `src/styles/*` | Pages and the original visual design (`report-v2.css` adds the report styles) |
+| `src/data/*` | Static copy only: navigation, pipeline stage names, sample library, metric definitions (no numbers) |
+
+## Verification status
+
+The bundle was syntax- and import-checked with esbuild, and the UI was exercised in Chromium against
+the real Flask backend using React 19 with stubbed icon/router packages (`npm install` was not
+available in the build environment). A real `vite build` and a run with the pinned React 18
+dependencies have **not** been done; run `npm run build` once after `npm install` and report any
+error. Details: [../docs/TESTING.md](../docs/TESTING.md).
