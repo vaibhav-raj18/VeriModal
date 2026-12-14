@@ -30,7 +30,8 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
-from config import EVALUATION_REPORT_PATH  # noqa: E402
+from config import EVALUATION_REPORT_PATH, MODEL_PATH  # noqa: E402
+from services.checkpoint_compat import file_fingerprint  # noqa: E402
 from services.metrics import compute_metrics, roc_auc  # noqa: E402
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp"}
@@ -120,11 +121,13 @@ def main():
     parser.add_argument("--write-report", action="store_true", help=f"write {EVALUATION_REPORT_PATH.name}")
     args = parser.parse_args()
 
-    from services.deepfake_classifier import get_model_status, load_classifier
-    status = get_model_status()
-    if not status["available"]:
-        sys.exit(f"Model unavailable: {status['unavailable_reason']}")
-    load_classifier()
+    from services.deepfake_classifier import try_load_classifier
+    status = try_load_classifier()
+    if status["state"] != "ready":
+        sys.exit(f"Model unavailable ({status['state']}): {status['unavailable_reason']}")
+    fingerprint = file_fingerprint(MODEL_PATH)
+    print(f"Evaluating checkpoint {fingerprint['file']} (sha256 {fingerprint['sha256'][:16]}...)")
+    print("Settings in use:", {k: v for k, v in status["settings"].items() if k != "sources"})
 
     suffixes = IMAGE_SUFFIXES if args.mode == "crops" else VIDEO_SUFFIXES
     items = collect(args.folder, suffixes)
@@ -169,7 +172,9 @@ def main():
         "metrics": metrics,
         "label_mapping_warning": warning,
         "verdict_counts": verdicts,
-        "model_settings": status.get("settings"),
+        "model_settings": {k: v for k, v in (status.get("settings") or {}).items() if k != "sources"},
+        "model_settings_sources": (status.get("settings") or {}).get("sources"),
+        "checkpoint": fingerprint,
         "evaluated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "duration_seconds": round(time.time() - started, 1),
         "notes": "Threshold fixed, not tuned. Held-out data must not overlap training data.",
@@ -180,6 +185,8 @@ def main():
     if args.write_report:
         EVALUATION_REPORT_PATH.write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(f"Recorded as the application's evaluation report: {EVALUATION_REPORT_PATH}")
+        print("It describes THIS checkpoint file and THESE settings only. Replacing the checkpoint or "
+              "changing a preprocessing setting makes the application treat the model as unvalidated again.")
     else:
         print("Not recorded in the application (re-run with --write-report once you are satisfied "
               "the data is a proper held-out test set).")

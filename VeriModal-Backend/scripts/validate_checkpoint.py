@@ -91,18 +91,27 @@ def main():
     record(OK, "torch.load(weights_only=True)", f"top-level type {type(checkpoint).__name__}")
 
     # 4 --------------------------------------------------------------------
-    from services.deepfake_classifier import _find_state_dict, _read_checkpoint_settings
-    if isinstance(checkpoint, dict):
-        listing = {str(k): (f"dict[{len(v)}]" if isinstance(v, dict) else type(v).__name__) for k, v in checkpoint.items()}
-        report["top_level_keys"] = listing
-        print("      top-level keys:", listing)
+    from services.checkpoint_compat import (
+        compare_shapes, locate_weights, shapes_of, strip_wrapper_prefix, summarize_checkpoint,
+    )
+    from services.deepfake_classifier import _read_checkpoint_settings
+    info = summarize_checkpoint(checkpoint)
+    report["checkpoint_info"] = info
+    for key, value in (info.get("top_level_keys") or {}).items():
+        print(f"      top-level entry: {key}: {value}")
     try:
-        state_dict, where = _find_state_dict(checkpoint)
+        state_dict, where = locate_weights(checkpoint)
     except ValueError as error:
         record(FAIL, "locate weights", str(error))
         return finish(args, 1)
-    record(OK, "locate weights", f"{len(state_dict)} tensors under '{where}'")
-    state_dict = {(k[7:] if k.startswith("module.") else k): v for k, v in state_dict.items()}
+    record(OK, "locate weights", f"{info['tensor_count']} tensors under '{where}', "
+                                 f"{info['parameter_count']:,} values, dtypes {info['dtypes']}")
+    if info.get("other_entries"):
+        record(OK, "extra training entries",
+               f"{info['other_entries']} are present in the file (ignored; they are not needed for inference)")
+    state_dict, prefix = strip_wrapper_prefix(state_dict)
+    if prefix:
+        record(OK, "wrapper prefix", f"'{prefix}' removed from every key")
 
     settings, sources = _read_checkpoint_settings(checkpoint)
     report["settings"], report["settings_sources"] = settings, sources
@@ -111,21 +120,32 @@ def main():
         record(level, f"setting {key}", f"{value}  <- {sources[key]}")
     if any(s.startswith("default") for s in sources.values()):
         print("      Settings marked 'default (unverified)' are NOT stored in the checkpoint.\n"
-              "      They reproduce the original code's assumptions; confirm them against your\n"
-              "      training notebook or with scripts/evaluate_model.py on labelled data.")
+              "      They reproduce what the repository's own scripts (test_xception.py,\n"
+              "      compare_preprocessing.py) assume; confirm them with scripts/evaluate_model.py\n"
+              "      on labelled data.")
 
     # 5 --------------------------------------------------------------------
-    fc = state_dict.get("fc.weight")
-    if fc is None:
-        record(FAIL, "classifier layer", "no 'fc.weight' in the state dict")
-        return finish(args, 1)
-    record(OK if fc.shape[0] == 2 else FAIL, "classifier outputs", f"fc.weight shape {tuple(fc.shape)} (expected 2 outputs)")
     model = timm.create_model("legacy_xception", pretrained=False, num_classes=2)
-    result = model.load_state_dict(state_dict, strict=False)
-    if result.missing_keys or result.unexpected_keys:
-        record(FAIL, "architecture match", f"missing {list(result.missing_keys)[:5]}, unexpected {list(result.unexpected_keys)[:5]}")
+    compat = compare_shapes(shapes_of(state_dict), shapes_of(model.state_dict()))
+    report["compatibility"] = compat
+    counts = compat["counts"]
+    if not compat["compatible"]:
+        record(FAIL, "architecture match", compat["message"])
+        print(f"      missing {compat['missing'][:5]}\n      unexpected {compat['unexpected'][:5]}\n"
+              f"      shape mismatches {compat['shape_mismatches'][:3]}")
         return finish(args, 1)
-    record(OK, "architecture match", "all keys match timm legacy_xception(num_classes=2)")
+    record(OK, "architecture match",
+           f"all {counts['expected']} tensors match timm legacy_xception(num_classes=2)")
+    result = model.load_state_dict(state_dict, strict=False)
+    leftover = [k for k in list(result.missing_keys) + list(result.unexpected_keys)
+                if not k.endswith("num_batches_tracked")]
+    if leftover:
+        record(FAIL, "load_state_dict", f"leftover keys {leftover[:5]}")
+        return finish(args, 1)
+    non_finite = [n for n, t in model.state_dict().items()
+                  if t.is_floating_point() and not bool(torch.isfinite(t).all())]
+    record(OK if not non_finite else FAIL, "weights are finite",
+           "no NaN/Inf found" if not non_finite else f"NaN/Inf in {non_finite[:3]}")
     model.eval()
 
     # 6 --------------------------------------------------------------------
@@ -172,9 +192,64 @@ def main():
                    f"{flips}/{len(files)} images change predicted class depending on preprocessing")
             report["sensitivity"] = {l: v.tolist() for l, v in table.items()}
 
+    # 8 --------------------------------------------------------------------
+    parity_check(settings, args.images)
+
+    # 9 --------------------------------------------------------------------
+    if Path(args.checkpoint).resolve() == Path(MODEL_PATH).resolve():
+        from services.deepfake_classifier import reset_classifier_cache, try_load_classifier
+        reset_classifier_cache()
+        status = try_load_classifier()
+        record(OK if status["state"] == "ready" else FAIL, "application loader",
+               f"state '{status['state']}'" + (f": {status['unavailable_reason']}" if status["unavailable_reason"] else
+                                               " (the backend will use this checkpoint as is)"))
+    else:
+        record(WARN, "application loader", "skipped: --checkpoint is not the configured MODEL_PATH")
+
     print("\nNext: run scripts/evaluate_model.py on a labelled held-out set to measure accuracy "
           "and check the class order (AUC far below 0.5 suggests inverted labels).")
     return finish(args, 0)
+
+
+def parity_check(settings, images_folder):
+    """The backend's preprocessing must equal the repository's own torchvision pipeline."""
+    try:
+        from torchvision import transforms
+    except ImportError:
+        record(WARN, "preprocessing parity", "torchvision is not installed; skipped")
+        return
+    import cv2
+    import numpy as np
+    from PIL import Image
+    from services.deepfake_classifier import preprocess_faces
+
+    crops = []
+    if images_folder:
+        for f in sorted(Path(images_folder).rglob("*"))[:200]:
+            if f.suffix.lower() in (".jpg", ".jpeg", ".png"):
+                image = cv2.imread(str(f))
+                if image is not None:
+                    crops.append(image)
+            if len(crops) >= 6:
+                break
+    if not crops:  # deterministic synthetic INPUT (not weights): shapes and arithmetic only
+        rng = np.random.default_rng(0)
+        crops = [rng.integers(0, 256, (h, w, 3), dtype=np.uint8) for h, w in ((300, 260), (120, 90))]
+
+    size = settings["input_size"]
+    reference_transform = transforms.Compose([
+        transforms.Resize((size, size)),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=settings["mean"], std=settings["std"]),
+    ])
+    ours = preprocess_faces(crops, settings)
+    reference = np.stack([
+        reference_transform(Image.fromarray(cv2.cvtColor(c, cv2.COLOR_BGR2RGB))).numpy() for c in crops
+    ])
+    difference = float(np.abs(ours - reference).max())
+    record(OK if difference < 1e-4 else FAIL, "preprocessing parity",
+           f"max abs difference to torchvision Resize+ToTensor+Normalize (as in test_xception.py) "
+           f"is {difference:.2e} over {len(crops)} image(s)")
 
 
 def finish(args, code):

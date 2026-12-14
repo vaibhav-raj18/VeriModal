@@ -23,11 +23,14 @@ from services.analysis_pipeline import load_result
 from services.audio_feature_extraction import extract_audio_features
 from services.audio_processing import NoAudioTrackError, extract_audio
 from services.audio_quality_analysis import analyze_audio_quality
-from services.deepfake_classifier import classify_video_faces, get_model_status
+from services.deepfake_classifier import (
+    classify_video_faces,
+    get_model_status,
+    validation_for_current_model,
+)
 from services.face_detection import detect_faces
 from services.feature_extraction import extract_visual_features
 from services.jobs import job_manager
-from services.model_validation import get_validation_status
 from services.video_processing import inspect_video, probe_streams
 from services.visual_analysis import analyze_visual_features
 from utils.file_utils import (
@@ -186,7 +189,7 @@ def analysis_delete(video_id):
 @video_bp.route("/evaluation", methods=["GET"])
 def evaluation():
     """Recorded held-out evaluation of the visual model (or its absence)."""
-    return jsonify({"status": "success", "data": get_validation_status()}), 200
+    return jsonify({"status": "success", "data": validation_for_current_model()}), 200
 
 
 @video_bp.route("/model-status", methods=["GET"])

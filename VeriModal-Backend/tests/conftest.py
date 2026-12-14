@@ -15,6 +15,8 @@ sys.path.insert(0, str(BACKEND))
 # Must be set before `config` is imported anywhere.
 _DATA = tempfile.mkdtemp(prefix="verimodal-test-")
 os.environ["VERIMODAL_DATA_DIR"] = _DATA
+os.environ["VERIMODAL_ENABLE_TEST_HOOKS"] = "1"   # lets tests install a stand-in classifier
+os.environ["VERIMODAL_PRELOAD_MODEL"] = "0"       # tests must not load a real checkpoint in the background
 
 FFMPEG = shutil.which("ffmpeg")
 needs_ffmpeg = pytest.mark.skipif(FFMPEG is None, reason="ffmpeg not installed")

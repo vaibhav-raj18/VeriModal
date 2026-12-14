@@ -1,10 +1,18 @@
-﻿"""Xception deepfake classifier (CPU inference).
+"""Xception deepfake classifier (CPU inference).
 
 Design notes
 ------------
 * ``torch`` / ``timm`` are imported lazily, so the API starts and reports a
   clear status when they are missing instead of crashing at import time.
-* The model is created once and cached.
+* The model is created once and cached. A cached *failure* is remembered per
+  checkpoint file (size + modification time), so a broken file is not re-read
+  on every request, and replacing the file clears the failure automatically.
+* Before any weights are copied into the model, tensor names and shapes are
+  compared with the architecture (``checkpoint_compat``) so an incompatible
+  checkpoint produces one precise sentence instead of a wall of PyTorch text.
+  After loading, the weights are checked for NaN/Inf and one forward pass on a
+  constant input confirms a finite 2-class output. That constant input is a
+  health check, never a prediction.
 * Preprocessing settings (input size, normalisation, class order) are taken
   from the checkpoint when it stores them; otherwise they fall back to the
   defaults in ``config.py`` and the result is labelled "unverified". The
@@ -12,9 +20,11 @@ Design notes
 * Nothing here measures or asserts accuracy. See ``model_validation.py``.
 """
 
+import gc
 import json
 import re
 import threading
+import time
 from importlib.util import find_spec
 
 import cv2
@@ -22,9 +32,12 @@ import numpy as np
 
 from config import (
     CLASSIFIER_BATCH_SIZE,
+    ENABLE_TEST_HOOKS,
     EXPECTED_CHECKPOINT_SIZE_BYTES,
     FAKE_CLASS_INDEX,
     FRAME_FLAG_THRESHOLD,
+    INFERENCE_ENGINE,
+    MODEL_IDLE_UNLOAD_SECONDS,
     MODEL_INPUT_SIZE,
     MODEL_NORM_MEAN,
     MODEL_NORM_STD,
@@ -32,16 +45,50 @@ from config import (
     PROCESSED_FOLDER,
     TORCH_THREADS,
 )
+from services.checkpoint_compat import (
+    compare_shapes,
+    file_fingerprint,
+    file_signature,
+    locate_weights,
+    shapes_of,
+    strip_wrapper_prefix,
+    summarize_checkpoint,
+)
 from services.face_detection import load_detections
-from services.model_validation import get_validation_status
+from services.xception_reference import reference_state_shapes
+from services.model_validation import get_validation_status, load_evaluation_report
+from utils.resources import available_ram_mb, choose_batch_size
 
 ARCHITECTURE = "legacy_xception"
+
+
+class ModelUnavailableError(RuntimeError):
+    """The visual model cannot be used. ``code`` is a stable machine-readable reason.
+
+    Codes: ``missing_dependencies``, ``checkpoint_missing``, ``checkpoint_unreadable``,
+    ``checkpoint_incompatible``, ``checkpoint_invalid``, ``load_failed``.
+    ``cache`` says whether the failure should be remembered for this exact file.
+    """
+
+    def __init__(self, message, code="load_failed", cache=True):
+        super().__init__(message)
+        self.code = code
+        self.cache = cache
+
 
 _lock = threading.Lock()
 _state = {
     "model": None,
     "settings": None,
     "error": None,
+    "error_code": None,
+    "signature": None,        # (size, mtime_ns) of the file the state belongs to
+    "checkpoint_info": None,
+    "compat": None,
+    "loading": False,
+    "loaded_at": None,
+    "last_used": None,
+    "last_batch_size": None,
 }
 _override = None  # test hook: callable(list[np.ndarray]) -> list[float fake prob 0-1]
 
@@ -49,34 +96,59 @@ _override = None  # test hook: callable(list[np.ndarray]) -> list[float fake pro
 def set_classifier_override(function):
     """Install a stand-in classifier. FOR AUTOMATED TESTS ONLY.
 
-    Results produced with an override are labelled ``mode: 'test-stub'``.
+    Refused unless ``VERIMODAL_ENABLE_TEST_HOOKS=1``, so production code can
+    never turn it on by accident. Results produced with an override are
+    labelled ``mode: 'test-stub'`` and are never counted as validated.
     """
     global _override
+    if function is not None and not ENABLE_TEST_HOOKS:
+        raise RuntimeError(
+            "Stand-in classifiers are disabled. Automated tests enable them "
+            "with VERIMODAL_ENABLE_TEST_HOOKS=1; the application never does."
+        )
     _override = function
 
 
 def reset_classifier_cache():
     with _lock:
-        _state.update({"model": None, "settings": None, "error": None})
+        _state.update({
+            "model": None, "settings": None, "error": None, "error_code": None,
+            "signature": None, "checkpoint_info": None, "compat": None,
+            "loading": False, "loaded_at": None, "last_used": None,
+            "last_batch_size": None,
+        })
+    gc.collect()
+
+
+def unload_classifier():
+    """Release the model's memory. Settings and checkpoint identity are kept."""
+    with _lock:
+        _state["model"] = None
+    gc.collect()
+
+
+def _checkpoint_changed():
+    """True when the file on disk is not the one the cached state describes."""
+    return _state["signature"] is not None and _state["signature"] != file_signature(MODEL_PATH)
+
+
+def _drop_state_if_checkpoint_changed():
+    if _checkpoint_changed():
+        reset_classifier_cache()
+
+
+def _maybe_unload_idle():
+    if (
+        MODEL_IDLE_UNLOAD_SECONDS
+        and _state["model"] is not None
+        and _state["last_used"] is not None
+        and time.monotonic() - _state["last_used"] > MODEL_IDLE_UNLOAD_SECONDS
+    ):
+        unload_classifier()
 
 
 # ------------------------------------------------------------ checkpoint --
-def _find_state_dict(checkpoint):
-    """Locate the state dict inside a checkpoint object."""
-    if not isinstance(checkpoint, dict):
-        raise ValueError("Checkpoint is not a dictionary.")
-    for key in ("model_state", "state_dict", "model_state_dict", "model"):
-        value = checkpoint.get(key)
-        if isinstance(value, dict) and value:
-            return value, key
-    # A bare state dict: every value is a tensor.
-    values = list(checkpoint.values())
-    if values and all(hasattr(v, "shape") for v in values):
-        return checkpoint, "<root>"
-    raise ValueError(
-        "No model weights found. Top-level keys: "
-        f"{sorted(map(str, checkpoint.keys()))[:20]}"
-    )
+_find_state_dict = locate_weights  # kept for the diagnostic scripts and tests
 
 
 def _read_checkpoint_settings(checkpoint):
@@ -136,14 +208,55 @@ def _capabilities():
     return {
         "torch": find_spec("torch") is not None,
         "timm": find_spec("timm") is not None,
+        "onnxruntime": find_spec("onnxruntime") is not None,
     }
 
 
+def resolve_engine(caps=None):
+    """"torch", "onnxruntime" or ``None`` (no usable runtime installed)."""
+    caps = caps or _capabilities()
+    torch_ok = caps["torch"] and caps["timm"]
+    if INFERENCE_ENGINE == "torch":
+        return "torch" if torch_ok else None
+    if INFERENCE_ENGINE == "onnx":
+        return "onnxruntime" if caps["onnxruntime"] else None
+    if torch_ok:
+        return "torch"
+    return "onnxruntime" if caps["onnxruntime"] else None
+
+
+def _status_code(caps, exists):
+    if _override:
+        return "test_stub"
+    if resolve_engine(caps) is None:
+        return "missing_dependencies"
+    if not exists:
+        return "checkpoint_missing"
+    if _state["error"]:
+        return _state["error_code"] or "load_failed"
+    if _state["loading"]:
+        return "loading"
+    if _state["model"] is not None:
+        return "ready"
+    return "not_loaded"
+
+
 def get_model_status():
-    """Describe the model without loading it (safe for /api/health)."""
+    """Describe the model without loading it (safe for /api/health).
+
+    ``state`` is a stable code: ``ready`` (loaded and passed its health check),
+    ``not_loaded`` / ``loading`` (checkpoint present, compatibility not yet
+    confirmed), ``missing_dependencies``, ``checkpoint_missing``,
+    ``checkpoint_unreadable``, ``checkpoint_incompatible``, ``checkpoint_invalid``,
+    ``load_failed`` or ``test_stub`` (automated tests only).
+    """
+    _drop_state_if_checkpoint_changed()
+    _maybe_unload_idle()
+
     caps = _capabilities()
     exists = MODEL_PATH.exists()
     size = MODEL_PATH.stat().st_size if exists else None
+    state = _status_code(caps, exists)
 
     status = {
         "architecture": ARCHITECTURE,
@@ -154,96 +267,376 @@ def get_model_status():
             size == EXPECTED_CHECKPOINT_SIZE_BYTES if exists else None
         ),
         "dependencies": caps,
+        "engine": resolve_engine(caps),
+        "engine_setting": INFERENCE_ENGINE,
+        "state": state,
         "loaded": _state["model"] is not None,
         "mode": "test-stub" if _override else "checkpoint",
         "load_error": _state["error"],
         "settings": _state["settings"],
-        "validation": get_validation_status(),
+        "checkpoint_info": _state["checkpoint_info"],
+        "compatibility": _state["compat"],
+        "batch_size_last_used": _state["last_batch_size"],
+        "validation": validation_for_current_model(),
     }
 
-    if _override:
-        status["available"] = True
-        status["unavailable_reason"] = None
-    elif not (caps["torch"] and caps["timm"]):
-        status["available"] = False
-        status["unavailable_reason"] = (
-            "PyTorch and/or timm are not installed in this Python environment."
-        )
-    elif not exists:
-        status["available"] = False
-        status["unavailable_reason"] = (
-            f"Checkpoint not found at {MODEL_PATH}. See docs/MODEL_SETUP.md."
-        )
-    elif _state["error"]:
-        status["available"] = False
-        status["unavailable_reason"] = _state["error"]
-    else:
-        status["available"] = True
-        status["unavailable_reason"] = None
+    reasons = {
+        "missing_dependencies": _missing_runtime_message(),
+        "checkpoint_missing": f"Checkpoint not found at {MODEL_PATH}. See docs/MODEL_SETUP.md.",
+    }
+    status["available"] = state in ("ready", "not_loaded", "loading", "test_stub")
+    status["unavailable_reason"] = (
+        None if status["available"] else reasons.get(state) or _state["error"]
+    )
     return status
 
 
+def classifier_runtime_info():
+    """Runtime settings worth recording next to every result."""
+    return {
+        "classifier_batch_size": _state["last_batch_size"],
+        "inference_threads": TORCH_THREADS,
+        "inference_engine": (_state["settings"] or {}).get("engine") or resolve_engine(),
+    }
+
+
+def _missing_runtime_message():
+    if INFERENCE_ENGINE == "torch":
+        return "VERIMODAL_INFERENCE_ENGINE=torch, but PyTorch and/or timm are not installed."
+    if INFERENCE_ENGINE == "onnx":
+        return "VERIMODAL_INFERENCE_ENGINE=onnx, but onnxruntime is not installed."
+    return ("No inference runtime is installed: install PyTorch + timm "
+            "(see the backend README) or, alternatively, onnxruntime.")
+
+
+def validation_for_current_model():
+    """Validation status of the model in use (checkpoint identity + settings)."""
+    mode = "test-stub" if _override else "checkpoint"
+    fingerprint = None
+    # Hashing a 240 MB file is only worth doing when there is a report to compare.
+    if mode == "checkpoint" and load_evaluation_report() is not None:
+        fingerprint = file_fingerprint(MODEL_PATH)
+    return get_validation_status({
+        "mode": mode,
+        "settings": _state["settings"],
+        "fingerprint": fingerprint,
+    })
+
+
+def _short(error, limit=360):
+    text = f"{type(error).__name__}: {error}".replace("\n", " ")
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _build_model(signature):
+    """Create the model with the selected engine. Raises ModelUnavailableError."""
+    engine = resolve_engine()
+    if engine is None:
+        raise ModelUnavailableError(_missing_runtime_message(), "missing_dependencies", cache=False)
+    if engine == "onnxruntime":
+        return _build_onnx_model(signature)
+    return _build_torch_model(signature)
+
+
+def _build_onnx_model(signature):
+    """Weights read safely without PyTorch; the network runs in ONNX Runtime."""
+    from services.checkpoint_reader import CheckpointFormatError, load_tensors, read_checkpoint
+    from services.onnx_engine import OnnxXception
+
+    try:
+        checkpoint, archive_folder = read_checkpoint(MODEL_PATH)
+    except CheckpointFormatError as error:
+        raise ModelUnavailableError(
+            f"The checkpoint could not be read safely ({error}). It may be incomplete, damaged or "
+            f"not a PyTorch zip checkpoint; its size should be {EXPECTED_CHECKPOINT_SIZE_BYTES:,} bytes.",
+            "checkpoint_unreadable",
+        ) from error
+    except OSError as error:
+        raise ModelUnavailableError(
+            f"The checkpoint file could not be opened ({_short(error)}).",
+            "checkpoint_unreadable", cache=False,
+        ) from error
+    except Exception as error:
+        raise ModelUnavailableError(
+            f"The checkpoint file is damaged ({_short(error)}). Copy it again.",
+            "checkpoint_unreadable",
+        ) from error
+
+    try:
+        state_dict, where = locate_weights(checkpoint)
+    except ValueError as error:
+        raise ModelUnavailableError(str(error), "checkpoint_incompatible") from error
+    state_dict, _wrapper = strip_wrapper_prefix(state_dict)
+
+    info = summarize_checkpoint(checkpoint)
+    settings, sources = _read_checkpoint_settings(checkpoint)
+    settings.update({
+        "sources": sources,
+        "weights_key": where,
+        "engine": "onnxruntime",
+        "engine_note": (
+            "Graph built by VeriModal from the checkpoint and run with ONNX Runtime; it has not "
+            "been cross-checked against PyTorch/timm on this checkpoint "
+            "(scripts/validate_checkpoint.py does that where both are installed)."
+        ),
+    })
+
+    compat = compare_shapes(shapes_of(state_dict), reference_state_shapes(2))
+    if not compat["compatible"]:
+        _state["compat"] = compat
+        raise ModelUnavailableError(
+            f"Checkpoint does not fit the 2-class Xception architecture: {compat['message']} "
+            f"First missing: {compat['missing'][:3]}; first unexpected: {compat['unexpected'][:3]}.",
+            "checkpoint_incompatible",
+        )
+
+    needed = {k: v for k, v in state_dict.items() if not k.endswith("num_batches_tracked")}
+    try:
+        arrays = load_tensors(MODEL_PATH, archive_folder, needed)
+    except Exception as error:
+        raise ModelUnavailableError(
+            f"The checkpoint's tensor data could not be read ({_short(error)}).",
+            "checkpoint_unreadable",
+        ) from error
+    broken = [k for k, a in arrays.items() if not bool(np.isfinite(a).all())]
+    if broken:
+        raise ModelUnavailableError(
+            f"The checkpoint contains NaN or infinite values (first: {broken[:3]}).",
+            "checkpoint_invalid",
+        )
+    del checkpoint, state_dict, needed
+
+    try:
+        engine = OnnxXception(arrays, settings["input_size"], threads=TORCH_THREADS)
+    except Exception as error:
+        raise ModelUnavailableError(
+            f"ONNX Runtime could not create the model ({_short(error)}).", "load_failed"
+        ) from error
+    del arrays
+
+    zeros = np.zeros((1, 3, settings["input_size"], settings["input_size"]), dtype=np.float32)
+    try:
+        output = engine.logits(zeros)
+    except Exception as error:
+        raise ModelUnavailableError(
+            f"The model could not run a forward pass ({_short(error)}).", "checkpoint_invalid"
+        ) from error
+    if output.shape != (1, 2) or not bool(np.isfinite(output).all()):
+        raise ModelUnavailableError(
+            f"The model's health-check output was {output.shape} / non-finite; expected finite (1, 2).",
+            "checkpoint_invalid",
+        )
+
+    _state.update({
+        "compat": compat,
+        "checkpoint_info": {
+            k: info[k] for k in (
+                "weights_key", "stripped_prefix", "tensor_count", "parameter_count",
+                "dtypes", "classifier_outputs", "other_entries",
+            ) if k in info
+        },
+    })
+    return engine, settings
+
+
+def _build_torch_model(signature):
+    """PyTorch + timm path: create the model and copy the checkpoint into it."""
+    try:
+        import timm
+        import torch
+    except ImportError as error:
+        raise ModelUnavailableError(
+            "PyTorch and timm are required for visual classification "
+            f"({error}). Install them as described in the backend README.",
+            "missing_dependencies",
+            cache=False,
+        ) from error
+
+    torch.set_num_threads(TORCH_THREADS)
+    try:  # may only be set once per process, before parallel work starts
+        torch.set_num_interop_threads(1)
+    except RuntimeError:
+        pass
+
+    try:
+        checkpoint = torch.load(MODEL_PATH, map_location="cpu", weights_only=True)
+    except Exception as error:
+        raise ModelUnavailableError(
+            f"The checkpoint file could not be read ({_short(error)}). It may be incomplete or "
+            f"damaged: its size should be {EXPECTED_CHECKPOINT_SIZE_BYTES:,} bytes. Copy it again.",
+            "checkpoint_unreadable",
+            cache=not isinstance(error, OSError),  # a locked file may be fine on retry
+        ) from error
+
+    try:
+        state_dict, where = locate_weights(checkpoint)
+    except ValueError as error:
+        raise ModelUnavailableError(str(error), "checkpoint_incompatible") from error
+    state_dict, prefix = strip_wrapper_prefix(state_dict)
+
+    info = summarize_checkpoint(checkpoint)
+    settings, sources = _read_checkpoint_settings(checkpoint)
+    settings["sources"] = sources
+    settings["weights_key"] = where
+    settings["engine"] = "torch"
+    del checkpoint  # drops any optimizer state that shares the file
+
+    model = timm.create_model(ARCHITECTURE, pretrained=False, num_classes=2)
+    compat = compare_shapes(shapes_of(state_dict), shapes_of(model.state_dict()))
+    if not compat["compatible"]:
+        _state["compat"] = compat
+        raise ModelUnavailableError(
+            f"Checkpoint does not fit timm {ARCHITECTURE} with 2 classes: {compat['message']} "
+            f"First missing: {compat['missing'][:3]}; first unexpected: {compat['unexpected'][:3]}.",
+            "checkpoint_incompatible",
+        )
+
+    result = model.load_state_dict(state_dict, strict=False)
+    leftover = [
+        k for k in list(result.missing_keys) + list(result.unexpected_keys)
+        if not k.endswith("num_batches_tracked")
+    ]
+    if leftover:
+        raise ModelUnavailableError(
+            f"Checkpoint keys do not match the architecture: {leftover[:5]}.",
+            "checkpoint_incompatible",
+        )
+    del state_dict
+
+    broken = [
+        name for name, tensor in model.state_dict().items()
+        if tensor.is_floating_point() and not bool(torch.isfinite(tensor).all())
+    ]
+    if broken:
+        raise ModelUnavailableError(
+            f"The checkpoint contains NaN or infinite values (first: {broken[:3]}).",
+            "checkpoint_invalid",
+        )
+
+    model.eval()
+    _health_check(model, torch, settings["input_size"])
+
+    _state.update({
+        "compat": compat,
+        "checkpoint_info": {
+            k: info[k] for k in (
+                "weights_key", "stripped_prefix", "tensor_count", "parameter_count",
+                "dtypes", "classifier_outputs", "other_entries",
+            ) if k in info
+        },
+    })
+    return model, settings
+
+
+def _health_check(model, torch, input_size):
+    """One forward pass on a constant tensor: output must be (1, 2) and finite.
+
+    This only proves the network runs; the output is discarded and never shown
+    as a prediction.
+    """
+    try:
+        with torch.inference_mode():
+            output = model(torch.zeros(1, 3, input_size, input_size))
+    except Exception as error:
+        raise ModelUnavailableError(
+            f"The model could not run a forward pass at {input_size} px ({_short(error)}).",
+            "checkpoint_invalid",
+        ) from error
+    if tuple(output.shape) != (1, 2) or not bool(torch.isfinite(output).all()):
+        raise ModelUnavailableError(
+            f"The model's health-check output was {tuple(output.shape)} / non-finite; "
+            "expected a finite (1, 2) output.",
+            "checkpoint_invalid",
+        )
+
+
 def load_classifier():
-    """Load the Xception checkpoint once and reuse it."""
+    """Load the Xception checkpoint once and reuse it.
+
+    Raises :class:`ModelUnavailableError` with a stable ``code`` when the model
+    cannot be used. Failures are remembered per file, so retrying costs nothing
+    until the file changes.
+    """
+    _drop_state_if_checkpoint_changed()
     if _state["model"] is not None:
+        _state["last_used"] = time.monotonic()
         return _state["model"]
 
     with _lock:
+        _drop_state_if_checkpoint_changed()
         if _state["model"] is not None:
+            _state["last_used"] = time.monotonic()
             return _state["model"]
 
-        if not MODEL_PATH.exists():
-            raise FileNotFoundError(f"Xception checkpoint not found: {MODEL_PATH}")
+        signature = file_signature(MODEL_PATH)
+        if signature is None:
+            raise ModelUnavailableError(
+                f"Xception checkpoint not found: {MODEL_PATH}", "checkpoint_missing", cache=False
+            )
+        if _state["error"] and _state["signature"] == signature:
+            raise ModelUnavailableError(_state["error"], _state["error_code"] or "load_failed")
 
+        _state["loading"] = True
         try:
-            import timm
-            import torch
-        except ImportError as error:
-            raise RuntimeError(
-                "PyTorch and timm are required for visual classification. "
-                "Install them with pip (see backend README)."
-            ) from error
-
-        try:
-            torch.set_num_threads(TORCH_THREADS)
-
-            checkpoint = torch.load(MODEL_PATH, map_location="cpu", weights_only=True)
-            state_dict, state_key = _find_state_dict(checkpoint)
-            state_dict = {
-                (k[7:] if k.startswith("module.") else k): v
-                for k, v in state_dict.items()
-            }
-
-            classifier_weight = state_dict.get("fc.weight")
-            if classifier_weight is not None and classifier_weight.shape[0] != 2:
-                raise ValueError(
-                    f"Checkpoint classifier has {classifier_weight.shape[0]} outputs; "
-                    "this application expects 2 (real/fake)."
-                )
-
-            model = timm.create_model(ARCHITECTURE, pretrained=False, num_classes=2)
-            result = model.load_state_dict(state_dict, strict=False)
-            if result.missing_keys or result.unexpected_keys:
-                raise ValueError(
-                    "Checkpoint does not match the architecture. "
-                    f"Missing keys: {list(result.missing_keys)[:5]} "
-                    f"(+{max(0, len(result.missing_keys) - 5)} more); "
-                    f"unexpected keys: {list(result.unexpected_keys)[:5]} "
-                    f"(+{max(0, len(result.unexpected_keys) - 5)} more)."
-                )
-            model.eval()
-
-            settings, sources = _read_checkpoint_settings(checkpoint)
-            settings["sources"] = sources
-            settings["weights_key"] = state_key
-            _state["settings"] = settings
-            _state["model"] = model
-            _state["error"] = None
-        except Exception as error:
-            _state["error"] = f"{type(error).__name__}: {error}"
+            model, settings = _build_model(signature)
+        except ModelUnavailableError as error:
+            _remember_failure(error, signature)
             raise
+        except MemoryError as error:
+            wrapped = ModelUnavailableError(
+                "Not enough memory to load the model. Close other programs and try again.",
+                "load_failed",
+                cache=False,
+            )
+            _remember_failure(wrapped, signature)
+            raise wrapped from error
+        except Exception as error:
+            wrapped = ModelUnavailableError(f"Model loading failed ({_short(error)}).", "load_failed")
+            _remember_failure(wrapped, signature)
+            raise wrapped from error
+        finally:
+            _state["loading"] = False
+
+        _state.update({
+            "model": model,
+            "settings": settings,
+            "error": None,
+            "error_code": None,
+            "signature": signature,
+            "loaded_at": time.time(),
+            "last_used": time.monotonic(),
+        })
+        gc.collect()  # release the temporary checkpoint dictionary
 
     return _state["model"]
+
+
+def _remember_failure(error, signature):
+    _state["error"] = str(error)
+    _state["error_code"] = error.code
+    # Only failures tied to the file contents are remembered for that file;
+    # transient ones (locked file, low memory) stay visible but may be retried.
+    _state["signature"] = signature if error.cache else None
+
+
+def try_load_classifier():
+    """Attempt to load the model; never raises. Returns :func:`get_model_status`."""
+    if _override is None:
+        try:
+            load_classifier()
+        except Exception:  # noqa: BLE001 - the failure is recorded in the state
+            pass
+    return get_model_status()
+
+
+def start_background_preload():
+    """Load the model in a daemon thread so the UI can show its real state early."""
+    caps = _capabilities()
+    if _override is not None or not MODEL_PATH.exists() or resolve_engine(caps) is None:
+        return None
+    thread = threading.Thread(target=try_load_classifier, name="model-preload", daemon=True)
+    thread.start()
+    return thread
 
 
 # ------------------------------------------------------------ inference --
@@ -271,6 +664,12 @@ def preprocess_faces(crops_bgr, settings):
     return (array - mean) / std
 
 
+def _batch_size():
+    size = choose_batch_size(CLASSIFIER_BATCH_SIZE, available_ram_mb())
+    _state["last_batch_size"] = size
+    return size
+
+
 def predict_fake_probabilities(crops_bgr):
     """Fake probability (0-1) for each crop. Batched; CPU only."""
     if not crops_bgr:
@@ -279,19 +678,34 @@ def predict_fake_probabilities(crops_bgr):
     if _override is not None:
         return [float(p) for p in _override(crops_bgr)]
 
+    _maybe_unload_idle()
     model = load_classifier()
-    import torch
 
     settings = _state["settings"]
     fake_index = settings["fake_class_index"]
+    batch_size = _batch_size()
     probabilities = []
 
-    for start in range(0, len(crops_bgr), CLASSIFIER_BATCH_SIZE):
-        chunk = crops_bgr[start:start + CLASSIFIER_BATCH_SIZE]
-        batch = torch.from_numpy(preprocess_faces(chunk, settings))
-        with torch.inference_mode():
-            soft = torch.softmax(model(batch), dim=1)
-        probabilities.extend(float(p) for p in soft[:, fake_index].tolist())
+    try:
+        if settings.get("engine") == "onnxruntime":
+            for start in range(0, len(crops_bgr), batch_size):
+                batch = preprocess_faces(crops_bgr[start:start + batch_size], settings)
+                logits = model.logits(batch).astype(np.float64)
+                logits -= logits.max(axis=1, keepdims=True)
+                soft = np.exp(logits)
+                soft /= soft.sum(axis=1, keepdims=True)
+                probabilities.extend(float(p) for p in soft[:, fake_index])
+        else:
+            import torch
+
+            for start in range(0, len(crops_bgr), batch_size):
+                batch = torch.from_numpy(preprocess_faces(crops_bgr[start:start + batch_size], settings))
+                with torch.inference_mode():
+                    soft = torch.softmax(model(batch), dim=1)
+                probabilities.extend(float(p) for p in soft[:, fake_index].tolist())
+                del batch, soft
+    finally:
+        _state["last_used"] = time.monotonic()
 
     return probabilities
 
@@ -323,7 +737,7 @@ def classify_video_faces(video_id, progress=None):
         detections = _detections_from_crop_files(crop_files)
 
     scores = {}
-    pending, pending_ids = [], []
+    pending = []   # (crop filename) of faces that will be classified
     skipped = []
 
     for frame_entry in detections["results"]:
@@ -336,23 +750,25 @@ def classify_video_faces(video_id, progress=None):
                               f"{quality.get('min_side_px', '?')} px side limit.",
                 })
                 continue
-            image = cv2.imread(str(crops_folder / face["crop_filename"]))
-            if image is None:
-                skipped.append({
-                    "filename": face["crop_filename"],
-                    "reason": "Unable to read image.",
-                })
-                continue
-            pending.append(image)
-            pending_ids.append(face["crop_filename"])
+            pending.append(face["crop_filename"])
 
+    # Crops are read from disk one chunk at a time, so memory stays flat no
+    # matter how many faces a video contains.
     done = 0
-    for start in range(0, len(pending), CLASSIFIER_BATCH_SIZE):
-        chunk = pending[start:start + CLASSIFIER_BATCH_SIZE]
-        probabilities = predict_fake_probabilities(chunk)
-        for name, probability in zip(pending_ids[start:start + len(chunk)], probabilities):
-            scores[name] = probability
-        done += len(chunk)
+    chunk_size = _batch_size()
+    for start in range(0, len(pending), chunk_size):
+        names, images = [], []
+        for name in pending[start:start + chunk_size]:
+            image = cv2.imread(str(crops_folder / name))
+            if image is None:
+                skipped.append({"filename": name, "reason": "Unable to read image."})
+                continue
+            names.append(name)
+            images.append(image)
+        if images:
+            for name, probability in zip(names, predict_fake_probabilities(images)):
+                scores[name] = probability
+        done += len(pending[start:start + chunk_size])
         if progress:
             progress(done, len(pending))
 

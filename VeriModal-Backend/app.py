@@ -8,12 +8,13 @@ from config import (
     HOST,
     MAX_CONTENT_LENGTH,
     PORT,
+    PRELOAD_MODEL,
     PROCESSED_FOLDER,
     UPLOAD_FOLDER,
 )
 from routes.video_routes import video_bp
 from services.audio_detector import audio_detector_status
-from services.deepfake_classifier import get_model_status
+from services.deepfake_classifier import get_model_status, start_background_preload
 from services.face_detection import detector_status
 from utils.cors import init_cors
 
@@ -51,7 +52,10 @@ def create_app():
                 "unavailable_reason": model["unavailable_reason"],
                 "checkpoint_present": model["checkpoint_present"],
                 "checkpoint_size_matches_expected": model["checkpoint_size_matches_expected"],
+                "state": model["state"],
+                "loaded": model["loaded"],
                 "validation": model["validation"]["status"],
+                "validation_reason": model["validation"].get("reason"),
                 "mode": model["mode"],
             },
             "audio_detector": audio_detector_status(),
@@ -92,4 +96,6 @@ app = create_app()
 if __name__ == "__main__":
     # Debug is off by default: the Werkzeug debugger allows code execution and
     # the reloader would load the model twice. Set VERIMODAL_DEBUG=1 to enable.
+    if PRELOAD_MODEL:
+        start_background_preload()  # no-op unless torch, timm and the checkpoint exist
     app.run(host=HOST, port=PORT, debug=DEBUG, use_reloader=False, threaded=True)

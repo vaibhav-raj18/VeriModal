@@ -77,8 +77,28 @@ MODEL_NORM_MEAN = (0.485, 0.456, 0.406)
 MODEL_NORM_STD = (0.229, 0.224, 0.225)
 FAKE_CLASS_INDEX = _env_int("FAKE_CLASS_INDEX", 1, 0, 1)
 
-CLASSIFIER_BATCH_SIZE = _env_int("BATCH_SIZE", 8, 1, 64)
+# 0 = choose automatically from free memory (1, 2, 4 or 8); >0 = fixed size.
+CLASSIFIER_BATCH_SIZE = _env_int("BATCH_SIZE", 0, 0, 64)
 TORCH_THREADS = _env_int("TORCH_THREADS", min(4, os.cpu_count() or 2), 1, 32)
+
+# Which runtime executes the network: "auto" (PyTorch+timm if installed, else
+# ONNX Runtime), "torch" or "onnx". The engine in use is shown in every result.
+INFERENCE_ENGINE = (_env("INFERENCE_ENGINE", "auto") or "auto").strip().lower()
+if INFERENCE_ENGINE not in {"auto", "torch", "onnx"}:
+    INFERENCE_ENGINE = "auto"
+
+# Load the checkpoint in a background thread when the server starts, so the
+# interface can report "loaded" or the exact incompatibility before the first
+# upload. Set to 0 to load lazily on the first analysis instead.
+PRELOAD_MODEL = _env_bool("PRELOAD_MODEL", True)
+
+# Release the model after this many idle seconds (0 = keep it loaded).
+MODEL_IDLE_UNLOAD_SECONDS = _env_int("MODEL_IDLE_UNLOAD_SECONDS", 0, 0, 86400)
+
+# Test-only switch: lets automated tests install a stand-in classifier. It is
+# never enabled by the application; results from a stand-in are labelled
+# mode "test-stub" and are never counted as validated.
+ENABLE_TEST_HOOKS = _env_bool("ENABLE_TEST_HOOKS", False)
 
 # ---------------------------------------------------------- frame sampling --
 SAMPLE_MIN_FRAMES = _env_int("MIN_FRAMES", 10, 1, 200)

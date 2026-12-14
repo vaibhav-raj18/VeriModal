@@ -9,6 +9,7 @@ Only a video that cannot be decoded at all aborts the analysis.
 import json
 import os
 import platform
+import gc
 import time
 from importlib import metadata
 from pathlib import Path
@@ -28,11 +29,16 @@ from services import audio_detector
 from services.audio_processing import NoAudioTrackError, extract_audio
 from services.audio_quality_analysis import analyze_audio_quality
 from services.av_consistency import analyze_av_consistency
-from services.deepfake_classifier import classify_video_faces, get_model_status
+from services.deepfake_classifier import (
+    classify_video_faces,
+    classifier_runtime_info,
+    try_load_classifier,
+    validation_for_current_model,
+)
 from services.evidence import render_evidence_frames
 from services.face_detection import detect_faces, detector_status
 from services.fusion import fuse
-from services.model_validation import get_validation_status
+from utils.resources import peak_rss_mb
 from services.visual_aggregation import summarize_visual
 from services.video_processing import inspect_video
 from utils.file_utils import find_uploaded_video
@@ -75,13 +81,17 @@ def environment_info():
         "timm": _version("timm"),
         "opencv": _version("opencv-python") or _version("opencv-python-headless"),
         "librosa": _version("librosa"),
+        "peak_memory_mb": peak_rss_mb(),  # of the whole server process so far
+        **classifier_runtime_info(),
     }
 
 
 def _visual_stage(video_id, inspection, progress):
     """Detection + classification + aggregation + evidence rendering."""
     timestamps = {f["filename"]: f["timestamp_seconds"] for f in inspection["frames"]}
-    model = get_model_status()
+    # Try to load the model first: an incompatible checkpoint is then reported
+    # as 'model unavailable' with the face-detection evidence still rendered.
+    model = try_load_classifier()
 
     progress("faces", "Detecting faces", 0.0)
     detections = detect_faces(
@@ -100,7 +110,7 @@ def _visual_stage(video_id, inspection, progress):
         "detection": detection_summary,
         "model": {k: model[k] for k in (
             "architecture", "checkpoint_present", "checkpoint_size_bytes",
-            "checkpoint_size_matches_expected", "mode", "available",
+            "checkpoint_size_matches_expected", "mode", "state", "available",
             "unavailable_reason", "load_error", "validation")},
         "timestamps": timestamps,
     }
@@ -212,7 +222,7 @@ def run_analysis(video_id, progress=None, original_filename=None):
         visual = {
             "status": "error",
             "reason": f"Visual analysis failed: {error}",
-            "model": {"validation": get_validation_status()},
+            "model": {"validation": validation_for_current_model()},
             "quality_warnings": [],
         }
 
@@ -246,7 +256,7 @@ def run_analysis(video_id, progress=None, original_filename=None):
 
     # ---- fusion ---------------------------------------------------------------
     progress("fusion", "Combining evidence", 0.0)
-    fusion = fuse(visual, audio, audio_visual, get_validation_status())
+    fusion = fuse(visual, audio, audio_visual, validation_for_current_model())
     progress("fusion", "Combining evidence", 1.0)
 
     timings["total"] = round(time.perf_counter() - started, 2)
