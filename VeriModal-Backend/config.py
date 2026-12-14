@@ -2,7 +2,8 @@
 
 Every tunable value can be overridden with an environment variable (all
 prefixed ``VERIMODAL_``) so that analysis behaviour can be changed without
-editing code. Defaults target CPU-only machines with 8 GB of RAM.
+editing code. Inference is CPU only. The demo machine is Windows 11 with 16 GB of RAM; the
+defaults are conservative so that an 8 GB machine should also work (not tested).
 
 IMPORTANT: values marked PROVISIONAL are engineering defaults, not thresholds
 that were tuned or validated on labelled data. See docs/ARCHITECTURE.md.

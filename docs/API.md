@@ -30,8 +30,8 @@ returns `"status": "accepted"`). Errors are `{"status": "error", "message": "<hu
 | `GET /evidence/<id>/frame/<detected_frame_NNN.jpg>` | Annotated sampled frame (image/jpeg). |
 | `GET /evidence/<id>/crop/<crop_frame_NNN_face_NN.jpg>` | Face crop used for scoring (image/jpeg). |
 | `GET /evaluation` | `data` describes the stored evaluation report and the validation gate: `data.status` is `unvalidated` (no report), `insufficient` (report present but below the gate) or `validated`, with `validated` (bool), `reason`, `n_samples`, `metrics`, `dataset`. |
-| `GET /model-status` | Whether the checkpoint, `torch`, `timm` are present and loadable, the active settings and their sources. |
-| `GET /health` | Version, device (`cpu`), FFmpeg/ffprobe/librosa/torch/timm availability, face-detector status, visual-model state, audio-detector status. |
+| `GET /model-status` | The visual model's loader state. Fields: `state` (see below), `available`, `loaded`, `mode` (`checkpoint` or `test-stub`), `engine` (`torch`, `onnxruntime` or `null` before the first load) and `engine_setting` (`auto`, `torch` or `onnx`), `dependencies` (`torch`, `timm`, `onnxruntime` as booleans), `checkpoint_present`, `checkpoint_path`, `checkpoint_size_bytes`, `checkpoint_size_matches_expected`, `checkpoint_info` (tensor counts, hashes and metadata once loaded), `compatibility` (shape comparison once checked), `settings` (input size, fake class index, mean, std, and where each came from, once loaded), `batch_size_last_used`, `load_error`, `unavailable_reason`, and `validation` (`status`, `validated`, `reason`, `metrics`). |
+| `GET /health` | Not wrapped in `data`. Fields: `status`, `application`, `version`, `message`, `device` (`cpu`), `capabilities` (`ffmpeg`, `ffprobe`, `librosa`, `torch`, `timm`, `face_detector`), `visual_model` (`state`, `available`, `loaded`, `mode`, `checkpoint_present`, `checkpoint_size_matches_expected`, `unavailable_reason`, `validation`, `validation_reason`) and `audio_detector`. |
 
 Typical use:
 
@@ -82,12 +82,24 @@ curl http://127.0.0.1:5000/api/analysis/<id>/result
 }
 ```
 
+`visual.model` carries `architecture`, `mode`, `state`, `available`, `unavailable_reason`,
+`load_error`, `checkpoint_present`, `checkpoint_size_bytes`, `checkpoint_size_matches_expected`,
+`validation` and, when a score was computed, `settings` with `engine`, `engine_note`, `sources` and
+`weights_key` beside the preprocessing values. `state` is one of `ready`, `not_loaded`, `loading`,
+`missing_dependencies`, `checkpoint_missing`, `checkpoint_unreadable`, `checkpoint_invalid`,
+`checkpoint_incompatible`, `load_failed`, `test_stub`. Except for `ready` and `not_loaded` (and
+`test_stub` in tests) no score is produced: `visual.video_fake_score` and
+`fusion.headline_score.value` are `null`.
+
 Rules clients must respect:
 
 - `headline_score.value` is `null` when there is no visual score. Never display `null` as 0.
 - `headline_score.calibrated` is `false`: the number is a model output, not a probability of being fake.
 - `model.mode` equal to `test-stub` means the automated tests injected a fake classifier. Treat the
   result as plumbing output only. (The interface shows a danger alert in that case.)
+- A score exists only if the checkpoint actually ran. `model.settings.engine` says which runtime
+  produced it. An unvalidated model (`validation.validated: false`) can never yield
+  `LIKELY_MANIPULATED` or `LIKELY_GENUINE`; look at `capped_by_validation`.
 - `audio.deepfake_detector.available` is `false` unless a detector has been registered; no audio fake score exists otherwise.
 - `audio` and `audio_visual` never change `fusion.verdict` (`used_in_verdict: false`).
 

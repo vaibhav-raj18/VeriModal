@@ -1,8 +1,10 @@
 # Evaluating the model honestly
 
 VeriModal has an academic target of **at least 90% accuracy**. That is a goal to work towards, not a
-number the software is allowed to display. No accuracy has been measured for this project yet. This
-page describes the only supported way to produce one.
+number the software is allowed to display. **No accuracy has been measured for this project yet**: the
+checkpoint has been recovered and run, but no labelled dataset has been evaluated and no
+`models/evaluation_report.json` exists. `evaluate_model.py` itself is covered only by unit tests on
+synthetic data. This page describes the only supported way to produce a real result.
 
 ## Rules
 
@@ -61,7 +63,10 @@ python scripts\evaluate_model.py crops D:\data\validation_crops --dataset "valid
 ## What it reports
 
 Accuracy, precision, recall (sensitivity), specificity, F1, ROC AUC, the confusion matrix, the number
-of samples, the number skipped (unreadable files, no usable face), and the settings used. It prints a
+of samples, the number skipped (unreadable files, no usable face), and the settings used. The report
+also records **which checkpoint it describes** (file size and SHA-256) and the model settings it was
+made with (input size, fake class index, normalisation, inference engine), so it cannot be reused
+for a different file or configuration. It prints a
 `label_mapping_warning` when AUC is below 0.4, which means the model separates the classes well but
 **with the labels swapped**: set `VERIMODAL_FAKE_CLASS_INDEX` to the other value (0 or 1) and re-run on the validation split.
 
@@ -73,8 +78,16 @@ When `models/evaluation_report.json` exists, the **Model Evaluation** page lists
 dataset name, sample count and threshold, and says the numbers apply to that dataset only. The cap on
 verdicts (see [ARCHITECTURE.md](ARCHITECTURE.md#validation-gate)) is lifted only if the report has at
 least 100 samples (`VERIMODAL_VALIDATION_MIN_SAMPLES`), accuracy of at least 0.80
-(`VERIMODAL_VALIDATION_MIN_ACCURACY`), and no label-mapping warning. These gate values are safety
-checks for a university prototype, not claims of fitness for real-world decisions.
+(`VERIMODAL_VALIDATION_MIN_ACCURACY`), and no label-mapping warning, **and** the report's checkpoint
+SHA-256 and model settings equal those of the checkpoint currently in use (otherwise the interface
+says why the report does not apply). These gate values are safety checks for a university prototype,
+not claims of fitness for real-world decisions.
+
+The recovered checkpoint's SHA-256 is `032745b0e44a5dc9c6ab3b264de490a18ec79ac5de22811af93c98e3896d6ec9`.
+Because the class order and input size are not stored in the file, the first evaluation also settles
+them: evaluate on a validation split, change one setting at a time (see
+[MODEL_SETUP.md](MODEL_SETUP.md#5-settle-the-open-assumptions-with-labelled-data)), and write the
+report only for the final, untouched test split.
 
 To remove a stale or wrong report, delete `models/evaluation_report.json`; the application returns
 to "unvalidated".

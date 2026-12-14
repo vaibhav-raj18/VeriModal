@@ -5,19 +5,21 @@ institutions) that inspects a video, finds faces, scores sampled frames with an 
 classifier, checks audio quality and audio-visual consistency, and shows **which frames were
 flagged and why**. The web interface is branded "VeriModal Deepfake Intelligence".
 
-> **Honest status.** This is a research prototype. The visual model's checkpoint has **not** been
-> validated on labelled data in this repository, so **no accuracy has been measured** and the
-> application deliberately refuses to say "Likely genuine" or "Likely manipulated" until an
-> evaluation report exists. The 90% accuracy figure in the project brief is a *target*, not a result.
-> See [docs/LIMITATIONS.md](docs/LIMITATIONS.md) and [docs/TESTING.md](docs/TESTING.md).
+> **Honest status.** This is a research prototype. The trained Xception checkpoint was recovered from
+> the uploaded archive parts and **runs genuine inference** in this project, but it has **not** been
+> evaluated on labelled data, so **no accuracy has been measured**, its class order and input size are
+> unverified defaults, and the application deliberately refuses to say "Likely genuine" or "Likely
+> manipulated" until an evaluation report for this exact checkpoint exists. The 90% accuracy figure in
+> the project brief is a *target*, not a result. Nothing has yet been run on Windows. See
+> [docs/LIMITATIONS.md](docs/LIMITATIONS.md) and [docs/TESTING.md](docs/TESTING.md).
 
 ## What it does
 
 | Capability | State |
 | --- | --- |
-| Upload a video, run one analysis job, watch real progress, cancel it, delete the uploaded data | Working (tested end to end with a stub classifier and a real Flask server) |
+| Upload a video, run one analysis job, watch real progress, cancel it, delete the uploaded data | Working (tested end to end against a real Flask server, with the real checkpoint and with a test stub) |
 | Face detection (MTCNN if installed, OpenCV Haar fallback), face tracks, face-quality checks | Working (Haar path tested; MTCNN path untested here) |
-| Frame-level Xception scoring with annotated frames and face crops as evidence | Code complete; **real checkpoint inference not tested** (checkpoint not available to the build environment) |
+| Frame-level Xception scoring with annotated frames and face crops as evidence | **Runs the real checkpoint** end to end (ONNX Runtime engine verified; PyTorch engine not yet run); scores are **uncalibrated and unvalidated** |
 | Frame localization: which sampled frames/faces were flagged | Working; this is frame/face-level, **not pixel-level** |
 | Audio extraction and quality analysis (level, clipping, noise, silence, speech fraction) | Working |
 | Audio deepfake detection | **Not available.** No trained audio detector exists in the project, so no audio fake score is ever produced |
@@ -32,10 +34,12 @@ VeriModal-Backend/                Flask API (Python)
     app.py, config.py             entry point and all settings (VERIMODAL_* environment variables)
     routes/                       HTTP endpoints
     services/                     detection, classification, audio, fusion, evidence, jobs
-    scripts/                      check_environment.py, validate_checkpoint.py, evaluate_model.py
+    scripts/                      reconstruct_checkpoint.py, inspect_checkpoint.py, check_environment.py,
+                                  validate_checkpoint.py, evaluate_model.py
     tests/                        automated tests (pytest)
-    models/                       put xception_model.pt here (ignored by Git)
+    models/                       xception_model.pt is rebuilt here (ignored by Git)
     setup_windows.bat, run_backend.bat, run_tests.bat
+model_parts/                      the checkpoint as 24 multi-volume RAR5 parts (rebuild with reconstruct_checkpoint.py)
 verimodal-deepfake-intelligence/  React 18 + Vite interface
 docs/                             architecture, API, model setup, evaluation, testing, troubleshooting, demo
 ```
@@ -45,22 +49,24 @@ docs/                             architecture, API, model setup, evaluation, te
 You need: **Python 3.10 to 3.13** (tick "Add Python to PATH"), **FFmpeg** on PATH
 (for example `winget install Gyan.FFmpeg`, then open a new terminal and check `ffmpeg -version`),
 and **Node.js 18 or newer** for the interface. About 3 GB of free disk space is needed for the Python packages.
-It runs on CPU only; 8 GB of RAM is enough for short videos.
+It runs on CPU only (no GPU is used, including the Intel Arc 130V). Target laptop: Windows 11, Intel Core Ultra 5 226V, 16 GB RAM, 477 GB storage. Memory use is bounded by design (limited frame sampling, batch size chosen from free RAM, model loaded once); one 10 s clip peaked at about 0.7 GB with the ONNX engine in the cloud build. **Timing and memory on the laptop have not been measured.**
 
 **1. Backend (first time)**
 
 ```bat
 cd VeriModal-Backend
 setup_windows.bat
-copy "C:\path\to\xception_model.pt" models\xception_model.pt
 venv\Scripts\activate
+python scripts\reconstruct_checkpoint.py
 python scripts\check_environment.py
 python scripts\validate_checkpoint.py
 ```
 
-`setup_windows.bat` creates `venv`, installs the CPU build of PyTorch and the requirements, and tries
-to install the optional MTCNN detector (failure there is not fatal). Without the checkpoint the
-backend still starts; it simply reports the visual model as unavailable and produces no deepfake score.
+`setup_windows.bat` creates `venv`, installs the CPU build of PyTorch, `timm`, `onnxruntime` and the
+requirements, and tries to install the optional MTCNN detector (failure there is not fatal).
+`reconstruct_checkpoint.py` rebuilds `models\xception_model.pt` from the 24 parts in `model_parts\`
+(do not just concatenate them) and verifies size and SHA-256. Without the checkpoint the backend still
+starts; it reports the visual model as unavailable and produces no deepfake score.
 Details: [docs/MODEL_SETUP.md](docs/MODEL_SETUP.md).
 
 **2. Start the backend**
@@ -104,7 +110,7 @@ unusual people or lighting all change the result. Do not use it to accuse a pers
 | [docs/EVALUATION.md](docs/EVALUATION.md) | How to measure accuracy honestly and write the evaluation report |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Pipeline, fusion rules, validation gate, security and performance design |
 | [docs/API.md](docs/API.md) | Endpoints and the result schema |
-| [docs/TESTING.md](docs/TESTING.md) | What was tested and the recorded results (Passed / Failed / Blocked / Not tested) |
+| [docs/TESTING.md](docs/TESTING.md) | What was tested and the recorded results (Passed / Failed / Blocked / Not tested), including what is **not** verified |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Common Windows problems |
 | [docs/LIMITATIONS.md](docs/LIMITATIONS.md) | What the system cannot do |
 | [docs/DEMO.md](docs/DEMO.md) | A demonstration script for a presentation |

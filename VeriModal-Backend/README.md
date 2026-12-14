@@ -8,7 +8,8 @@ Flask API that runs the video authenticity analysis (CPU only). Start with the
 Requirements: Python 3.10 to 3.13, FFmpeg on PATH (`ffmpeg -version` must work).
 
 ```bat
-setup_windows.bat        REM venv + CPU PyTorch + requirements + optional MTCNN
+setup_windows.bat        REM venv + CPU PyTorch + timm + onnxruntime + requirements + optional MTCNN
+python scripts\reconstruct_checkpoint.py   REM rebuild models\xception_model.pt from ..\model_parts
 run_backend.bat          REM http://127.0.0.1:5000
 run_tests.bat            REM pytest
 ```
@@ -29,14 +30,18 @@ python app.py
 
 Linux or macOS: the same steps with `source venv/bin/activate`.
 
-The checkpoint goes to `models/xception_model.pt` (see [../docs/MODEL_SETUP.md](../docs/MODEL_SETUP.md)).
-The backend starts without it and reports the visual model as unavailable.
+The checkpoint is rebuilt into `models/xception_model.pt` from `../model_parts` (see
+[../docs/MODEL_SETUP.md](../docs/MODEL_SETUP.md)). The backend starts without it and reports the visual
+model as unavailable. Two inference engines exist: PyTorch + timm (default when installed) and ONNX
+Runtime (used when PyTorch/timm are missing, or `VERIMODAL_INFERENCE_ENGINE=onnx`). Both are CPU-only.
 
 ## Diagnostics
 
 ```bat
-python scripts\check_environment.py     REM packages, FFmpeg, checkpoint presence (changes nothing)
-python scripts\validate_checkpoint.py   REM loads and checks the checkpoint (needs torch + timm)
+python scripts\reconstruct_checkpoint.py [--list] [--replace] [--json f]  REM rebuild + verify the checkpoint
+python scripts\inspect_checkpoint.py    REM contents, shapes, finite weights (no PyTorch needed)
+python scripts\check_environment.py     REM packages, engine, FFmpeg, checkpoint presence (changes nothing)
+python scripts\validate_checkpoint.py   REM authoritative checks with torch + timm (+ ONNX-vs-PyTorch parity)
 python scripts\evaluate_model.py crops <folder> --dataset "<name>" [--threshold 0.5] [--write-report]
 ```
 
@@ -53,10 +58,14 @@ Everything is an environment variable prefixed `VERIMODAL_` (set with `set NAME=
 | `MAX_UPLOAD_MB` | 500 | Upload size limit |
 | `DATA_DIR` | backend folder | Where `uploads/`, `processed/` and `models/` live |
 | `MODEL_PATH` | `models/xception_model.pt` | Checkpoint location |
+| `INFERENCE_ENGINE` | auto | `auto`, `torch` or `onnx` (`auto` = PyTorch+timm if both installed, else ONNX Runtime) |
+| `PRELOAD_MODEL` | on | Load the model in the background at start-up so the first analysis is not delayed |
+| `MODEL_IDLE_UNLOAD_SECONDS` | 0 (never) | Free the model's memory after this many idle seconds |
+| `ENABLE_TEST_HOOKS` | off | Lets automated tests install a stand-in classifier. **Never set it for real use**: results would be labelled `test-stub` |
 | `INPUT_SIZE` | 224 | Classifier input size (unverified; see MODEL_SETUP) |
 | `FAKE_CLASS_INDEX` | 1 | Which output is "fake" (unverified; see MODEL_SETUP) |
 | `FACE_CROP_MARGIN` | 0.0 | Extra context around the detected face box (fraction) |
-| `BATCH_SIZE`, `TORCH_THREADS` | 8, min(4, cores) | CPU inference batching and threads |
+| `BATCH_SIZE`, `TORCH_THREADS` | 0 (auto), min(4, cores) | CPU inference batch size (0 = chosen from free RAM: 1, 2, 4 or 8) and threads |
 | `MIN_FRAMES`, `MAX_FRAMES`, `SAMPLES_PER_SECOND` | 10, 24, 1.5 | Frame sampling |
 | `FACE_DETECTOR` | auto | `auto`, `mtcnn` or `haar` |
 | `DETECTION_MIN_CONFIDENCE` | 0.90 | MTCNN confidence cut |

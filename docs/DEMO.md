@@ -5,9 +5,14 @@ system as 90% accurate; say it is the target and that the evaluation is the next
 
 ## Before the demo
 
-1. Backend running (`run_backend.bat`), interface running (`npm run dev`), browser at <http://localhost:5173>.
-2. Header shows "Backend online". If the checkpoint is installed it should also say the visual model is
-   ready (and "unvalidated" until an evaluation report exists).
+1. Checkpoint rebuilt once (`python scripts\reconstruct_checkpoint.py` in `VeriModal-Backend`; see
+   [MODEL_SETUP.md](MODEL_SETUP.md)), backend running (`run_backend.bat`), interface running
+   (`npm run dev`), browser at <http://localhost:5173>. The demo laptop (Windows 11, Core Ultra 5 226V,
+   16 GB) runs inference on the CPU; the Arc GPU is not used. Do a full dry run on that laptop first:
+   nothing here has been run on it yet.
+2. Header shows "Backend online" and "Visual model loaded, not validated". That wording is correct:
+   no held-out evaluation exists, so the verdict is capped at "Suspicious" or "Inconclusive". If it
+   says the checkpoint is missing or the runtime is not installed, fix that before presenting.
 3. Have two short clips ready (10 to 20 s, one clear face, with speech): one ordinary clip of someone
    you have permission to use, and, if you have one, a known manipulated clip from a dataset you may use.
 4. Run `python scripts\check_environment.py` once beforehand and keep it open in a terminal.
@@ -32,6 +37,10 @@ system as 90% accurate; say it is the target and that the evaluation is the next
 
 ## Questions to expect
 
+- *Is it a real model?* "Yes: the trained Xception checkpoint was recovered from the original
+  archive, verified, and runs on every upload. A score is a real model output, but it is not evidence
+  of accuracy until it has been evaluated." (Say which engine the report shows: ONNX Runtime unless
+  PyTorch is installed.)
 - *How accurate is it?* "We have not measured it yet. The checkpoint must be evaluated on held-out data
   with the provided script; until then the system limits itself to 'suspicious' or 'inconclusive'."
 - *Why no audio fake score?* "There is no trained audio detector in the project; we report quality
