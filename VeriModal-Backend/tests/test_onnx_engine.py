@@ -194,3 +194,30 @@ def test_full_size_graph_builds_without_weights_data_errors():
     engine = OnnxXception(weights, 224, threads=1)
     out = engine.logits(np.zeros((1, 3, 224, 224), dtype=np.float32))
     assert out.shape == (1, 2) and np.isfinite(out).all()
+
+
+# ------------------------------------- full size, real weights (optional) --
+def test_full_size_graph_with_the_real_checkpoint_matches_numpy():
+    """Real weights, real 224x224 input size, compared with an independent float64 forward pass.
+
+    This checks the GRAPH ARITHMETIC at full size. It is not a comparison with
+    PyTorch/timm (see scripts/validate_checkpoint.py for that) and says nothing
+    about accuracy. Skipped when the checkpoint has not been reconstructed.
+    """
+    from pathlib import Path
+
+    from services.checkpoint_compat import locate_weights
+    from services.checkpoint_reader import load_tensors, read_checkpoint
+
+    path = Path(__file__).resolve().parents[1] / "models" / "xception_model.pt"
+    if not path.is_file():
+        pytest.skip("models/xception_model.pt not present")
+    obj, prefix = read_checkpoint(path)
+    refs, _ = locate_weights(obj)
+    weights = load_tensors(path, prefix, refs)
+    x = np.random.default_rng(1).standard_normal((1, 3, 224, 224)).astype("float32")  # a test INPUT, not weights
+    expected = reference_forward({k: v.astype(np.float64) if v.dtype.kind == "f" else v
+                                  for k, v in weights.items()}, x.astype(np.float64), FULL_XCEPTION)
+    got = OnnxXception(weights, 224, threads=2).logits(x)
+    assert np.abs(expected - got).max() / max(np.abs(expected).max(), 1.0) < 1e-4
+    assert expected.argmax(1).tolist() == got.argmax(1).tolist()
