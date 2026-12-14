@@ -1,0 +1,36 @@
+
+# Python environments
+**/venv/
+**/.venv/
+**/__pycache__/
+
+# Frontend dependencies
+**/node_modules/
+**/dist/
+
+# Large trained model checkpoints
+**/*.pt
+**/*.pth
+**/*.ckpt
+
+# Uploaded and generated media
+**/uploads/*
+**/processed/*
+
+# Temporary files
+**/*.log
+**/.env
+**/.env.local
+**/.env.*.local
+
+# Test and tooling caches
+**/.pytest_cache/
+**/.coverage
+**/.vite/
+
+# Local evaluation datasets (kept outside the repo; see docs)
+VeriModal-Backend/eval_data/
+
+# Checkpoint reconstruction leftovers (never commit model files)
+**/*.pt.partial
+**/*.pt.replaced-*

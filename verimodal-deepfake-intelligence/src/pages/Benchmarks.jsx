@@ -1,106 +1,165 @@
-import { useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader.jsx';
 import Alert from '../components/ui/Alert.jsx';
-import { MODALITIES } from '../data/modalities.js';
-import { ABLATION, DATASETS, METRICS, SUMMARY } from '../data/benchmarks.js';
-import { cx } from '../utils/format.js';
+import { Badge } from '../components/ui/Badge.jsx';
+import { useBackend } from '../context/BackendContext.jsx';
+import { METRICS } from '../data/benchmarks.js';
 
-const COLUMNS = [
-  { key: 'auc', format: (v) => v.toFixed(3), better: 'higher', bar: true },
-  { key: 'accuracy', format: (v) => `${v.toFixed(1)}%`, better: 'higher' },
-  { key: 'pauc', format: (v) => v.toFixed(3), better: 'higher' },
-  { key: 'eer', format: (v) => `${v.toFixed(1)}%`, better: 'lower' },
-  { key: 'ap50', format: (v) => v.toFixed(3), better: 'higher' },
-];
+const asPercent = (value) => (value === null || value === undefined ? '—' : `${(value * 100).toFixed(1)}%`);
+const asAuc = (value) => (value === null || value === undefined ? '—' : value.toFixed(3));
+const baseName = (path) => (path ? String(path).split(/[\\/]/).filter(Boolean).pop() : '—');
 
-const metricByKey = Object.fromEntries(METRICS.map((m) => [m.key, m]));
+const FORMAT = {
+  accuracy: asPercent,
+  precision: asPercent,
+  recall: asPercent,
+  f1: asPercent,
+  false_positive_rate: asPercent,
+  false_negative_rate: asPercent,
+  roc_auc: asAuc,
+};
 
-/** Position of a value between chance level and perfect, as a percentage. */
-const aboveChance = (value, chance, max) => ((value - chance) / (max - chance)) * 100;
+function MeasuredResults() {
+  const { status, evaluation } = useBackend();
+  const metrics = evaluation?.metrics;
 
-function bestValue(column) {
-  const values = DATASETS.map((d) => d[column.key]);
-  return column.better === 'lower' ? Math.min(...values) : Math.max(...values);
-}
-
-function DatasetTable() {
-  const [sort, setSort] = useState({ key: null, dir: 'desc' });
-
-  const rows = useMemo(() => {
-    if (!sort.key) return DATASETS;
-    const column = COLUMNS.find((c) => c.key === sort.key);
-    const factor = sort.dir === 'asc' ? 1 : -1;
-    return [...DATASETS].sort((a, b) => (a[column.key] - b[column.key]) * factor);
-  }, [sort]);
-
-  const toggle = (key) =>
-    setSort((current) => {
-      if (current.key !== key) return { key, dir: key === 'eer' ? 'asc' : 'desc' };
-      return { key, dir: current.dir === 'asc' ? 'desc' : 'asc' };
-    });
-
-  const best = Object.fromEntries(COLUMNS.map((c) => [c.key, bestValue(c)]));
-
-  return (
-    <section className="card" aria-labelledby="datasets-title">
-      <header className="card__head">
-        <h2 id="datasets-title" className="card__title-lg">
-          Dataset performance
+  if (status === 'checking') {
+    return (
+      <section className="card" aria-labelledby="measured-title">
+        <h2 id="measured-title" className="card__title-lg">
+          Measured results
         </h2>
-        <span className="card__hint">Select a column heading to sort</span>
+        <p className="card__lead">Checking the backend…</p>
+      </section>
+    );
+  }
+
+  if (status === 'offline') {
+    return (
+      <section className="card" aria-labelledby="measured-title">
+        <h2 id="measured-title" className="card__title-lg">
+          Measured results
+        </h2>
+        <Alert tone="warning" title="Backend not reachable">
+          Measured results are stored with the backend, which cannot be reached right now, so nothing is shown rather than guessing.
+        </Alert>
+      </section>
+    );
+  }
+
+  if (!metrics) {
+    return (
+      <section className="card" aria-labelledby="measured-title">
+        <h2 id="measured-title" className="card__title-lg">
+          Measured results
+        </h2>
+        <Alert tone="info" title="No held-out evaluation has been recorded">
+          This installation has not been evaluated on labelled data, so VeriModal reports no accuracy, AUC or other performance figure.
+          {evaluation?.reason ? ` ${evaluation.reason}` : ''}
+        </Alert>
+        <p className="card__lead">
+          In the backend folder, run{' '}
+          <code>python scripts/evaluate_model.py crops &lt;folder&gt; --dataset "&lt;name&gt;" --write-report</code> on a folder holding <code>real</code> and{' '}
+          <code>fake</code> sub-folders (see docs/EVALUATION.md). Until a report exists, assessments are capped at “Suspicious” or “Inconclusive”.
+        </p>
+      </section>
+    );
+  }
+
+  const matrix = metrics.confusion_matrix ?? {};
+  return (
+    <section className="card" aria-labelledby="measured-title">
+      <header className="card__head">
+        <h2 id="measured-title" className="card__title-lg">
+          Measured results
+        </h2>
+        <Badge tone={evaluation.validated ? 'ok' : 'warning'}>{evaluation.validated ? 'Passes the validation gate' : 'Below the validation gate'}</Badge>
       </header>
 
-      <div className="table-wrap" tabIndex={0} role="region" aria-labelledby="datasets-title">
-        <table className="data-table">
+      {!evaluation.validated && evaluation.reason && (
+        <Alert tone="warning" title="Not enough to trust the model yet">
+          {evaluation.reason}.
+        </Alert>
+      )}
+
+      <dl className="kv-list">
+        <div>
+          <dt>Evaluated on</dt>
+          <dd>
+            {evaluation.n_samples} {evaluation.unit ?? 'items'} ({metrics.n_real} real, {metrics.n_fake} fake)
+          </dd>
+        </div>
+        <div>
+          <dt>Dataset folder</dt>
+          <dd>{baseName(evaluation.dataset)}</dd>
+        </div>
+        <div>
+          <dt>Evaluated at</dt>
+          <dd>{evaluation.evaluated_at ?? '—'}</dd>
+        </div>
+        <div>
+          <dt>Decision threshold</dt>
+          <dd>{metrics.threshold} (fixed, not tuned)</dd>
+        </div>
+        {METRICS.map((metric) => (
+          <div key={metric.key}>
+            <dt>{metric.label}</dt>
+            <dd>{FORMAT[metric.key](metrics[metric.key])}</dd>
+          </div>
+        ))}
+      </dl>
+
+      <div className="simple-table-wrap">
+        <table className="simple-table">
+          <caption className="sr-only">Confusion matrix</caption>
           <thead>
             <tr>
-              <th scope="col" className="data-table__name">
-                Dataset
-              </th>
-              {COLUMNS.map((column) => {
-                const metric = metricByKey[column.key];
-                const active = sort.key === column.key;
-                const Icon = !active ? ArrowUpDown : sort.dir === 'asc' ? ArrowUp : ArrowDown;
-                return (
-                  <th key={column.key} scope="col" aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className={cx('sort-btn', active && 'is-active')} onClick={() => toggle(column.key)} title={metric.name}>
-                      {metric.label}
-                      <Icon size={13} aria-hidden="true" />
-                    </button>
-                  </th>
-                );
-              })}
+              <th scope="col">Actual \ Predicted</th>
+              <th scope="col">Genuine</th>
+              <th scope="col">Fake</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((dataset) => (
-              <tr key={dataset.id}>
-                <th scope="row" className="data-table__name">
-                  {dataset.name}
-                </th>
-                {COLUMNS.map((column) => {
-                  const value = dataset[column.key];
-                  return (
-                    <td key={column.key} className={cx(value === best[column.key] && 'is-best')}>
-                      <span className="data-table__num">{column.format(value)}</span>
-                      {column.bar && (
-                        <span className="auc-bar" aria-hidden="true">
-                          <span style={{ width: `${aboveChance(value, 0.5, 1)}%` }} />
-                        </span>
-                      )}
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
+            <tr>
+              <th scope="row">Genuine</th>
+              <td>{matrix.tn ?? '—'}</td>
+              <td>{matrix.fp ?? '—'}</td>
+            </tr>
+            <tr>
+              <th scope="row">Fake</th>
+              <td>{matrix.fn ?? '—'}</td>
+              <td>{matrix.tp ?? '—'}</td>
+            </tr>
           </tbody>
         </table>
       </div>
 
       <p className="card__foot">
-        The best result in each column is highlighted. AUC bars start at 0.5, the level of random guessing. AUC and accuracy are the
-        project’s reported figures; pAUC, EER and AP@50 are illustrative placeholders until real results are added.
+        These figures were measured on the dataset named above and describe the visual face classifier only. They say nothing about audio or
+        audio-visual analysis, and they do not transfer automatically to other manipulation methods or recording conditions.
+      </p>
+    </section>
+  );
+}
+
+function TargetCard() {
+  return (
+    <section className="card" aria-labelledby="target-title">
+      <h2 id="target-title" className="card__title-lg">
+        The 90% accuracy target
+      </h2>
+      <Alert tone="info" title="A goal, not a result">
+        The project aims for at least 90% accuracy. That has not been demonstrated unless the measured results above say so.
+      </Alert>
+      <p className="card__lead">Establishing it honestly needs:</p>
+      <ul className="note-list">
+        <li>A labelled set of real and manipulated videos (or face crops) that the model was never trained or tuned on.</li>
+        <li>At least 100 items, ideally balanced between real and fake, covering several manipulation methods and recording conditions.</li>
+        <li>One fixed decision threshold chosen before looking at the test results, not adjusted afterwards to raise the score.</li>
+        <li>A check that the class labels are not inverted (a ROC AUC far below 0.5 is a warning sign).</li>
+      </ul>
+      <p className="card__foot">
+        Context: Katamneni and Rattani (2024), arXiv:2408.01532, is the research reference for this project. VeriModal does not reproduce that
+        work and does not claim its results as its own.
       </p>
     </section>
   );
@@ -121,9 +180,7 @@ function MetricDefinitions() {
               {metric.label}
               <span>{metric.name}</span>
             </dt>
-            <dd>
-              {metric.definition} <em>{metric.better === 'higher' ? 'Higher is better.' : 'Lower is better.'}</em>
-            </dd>
+            <dd>{metric.definition}</dd>
           </div>
         ))}
       </dl>
@@ -131,92 +188,16 @@ function MetricDefinitions() {
   );
 }
 
-function AblationStudy() {
-  const baseline = ABLATION[0];
-  const gain = SUMMARY.fullGainOverBestPair;
-
-  return (
-    <section className="card" aria-labelledby="ablation-title">
-      <header className="card__head">
-        <h2 id="ablation-title" className="card__title-lg">
-          Modality ablation study
-        </h2>
-        <span className="card__hint">Same model, different inputs</span>
-      </header>
-      <p className="card__lead">
-        Removing a modality shows how much each one contributes. Gains are measured against the {baseline.label} baseline.
-      </p>
-
-      <ul className="ablation">
-        {ABLATION.map((row) => {
-          const dAuc = row.auc - baseline.auc;
-          const dAcc = row.accuracy - baseline.accuracy;
-          return (
-            <li key={row.id} className={cx('ablation__row', row.full && 'is-full')}>
-              <div className="ablation__name">
-                <strong>{row.label}</strong>
-                <span className="ablation__icons" aria-label={`Uses ${row.modalities.map((m) => MODALITIES[m].label).join(', ')}`}>
-                  {row.modalities.map((key) => {
-                    const Icon = MODALITIES[key].icon;
-                    return <Icon key={key} size={15} aria-hidden="true" />;
-                  })}
-                </span>
-              </div>
-
-              <div className="ablation__metric">
-                <div className="ablation__metric-head">
-                  <span>AUC</span>
-                  <strong>{row.auc.toFixed(3)}</strong>
-                </div>
-                <div className="ablation__bar" aria-hidden="true">
-                  <span style={{ width: `${aboveChance(row.auc, 0.5, 1)}%` }} />
-                </div>
-              </div>
-
-              <div className="ablation__metric">
-                <div className="ablation__metric-head">
-                  <span>Accuracy</span>
-                  <strong>{row.accuracy.toFixed(1)}%</strong>
-                </div>
-                <div className="ablation__bar" aria-hidden="true">
-                  <span style={{ width: `${aboveChance(row.accuracy, 50, 100)}%` }} />
-                </div>
-              </div>
-
-              <p className="ablation__gain">
-                {row === baseline ? (
-                  'Baseline'
-                ) : (
-                  <>
-                    <strong>+{dAuc.toFixed(3)}</strong> AUC
-                    <br />
-                    <strong>+{dAcc.toFixed(1)}</strong> pts accuracy
-                  </>
-                )}
-              </p>
-            </li>
-          );
-        })}
-      </ul>
-
-      <Alert tone="success" className="ablation__summary">
-        Adding the third modality to the strongest pair ({gain.pair}) lifts AUC by {gain.auc.toFixed(3)} and accuracy by{' '}
-        {gain.accuracy.toFixed(1)} points. Bars start at chance level (AUC 0.5, accuracy 50%).
-      </Alert>
-    </section>
-  );
-}
-
 export default function Benchmarks() {
   return (
     <>
-      <PageHeader title="Research benchmarks">
-        How the detector performs on four public deepfake datasets, and how much each signal adds.
+      <PageHeader title="Model evaluation">
+        What has actually been measured for the installed visual model, how to measure more, and what the numbers mean.
       </PageHeader>
       <div className="stack">
-        <DatasetTable />
+        <MeasuredResults />
+        <TargetCard />
         <MetricDefinitions />
-        <AblationStudy />
       </div>
     </>
   );

@@ -3,7 +3,7 @@ import { LayoutDashboard, Video, BarChart3, Workflow } from 'lucide-react';
 export const NAV_ITEMS = [
   { to: '/', label: 'Overview', icon: LayoutDashboard, end: true },
   { to: '/analysis', label: 'Video Analysis', icon: Video },
-  { to: '/benchmarks', label: 'Research Benchmarks', icon: BarChart3 },
+  { to: '/benchmarks', label: 'Model Evaluation', icon: BarChart3 },
   { to: '/methodology', label: 'Methodology', icon: Workflow },
 ];
 

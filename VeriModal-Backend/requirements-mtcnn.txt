@@ -1,0 +1,12 @@
+# OPTIONAL: MTCNN face detector (finds angled / profile faces better than the Haar fallback).
+# The application works without it: it falls back to the OpenCV Haar cascade (frontal faces only).
+#
+# facenet-pytorch pins old torch/numpy versions, so install it WITHOUT its own dependency list:
+#   pip install -r requirements-mtcnn.txt
+#   pip install --no-deps facenet-pytorch==2.6.0
+#
+# Whether it works with your torch/numpy versions is not guaranteed; check with:
+#   python -c "from facenet_pytorch import MTCNN; MTCNN(device='cpu'); print('MTCNN ok')"
+# If that fails, uninstall it (pip uninstall facenet-pytorch) or set VERIMODAL_FACE_DETECTOR=haar.
+requests
+tqdm

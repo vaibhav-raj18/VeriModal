@@ -1,0 +1,273 @@
+/* =========================================
+   Real-analysis report additions.
+   Uses the existing design tokens; the older
+   actual-dashboard.css classes are reused as-is.
+   ========================================= */
+
+.status-dot--bad {
+  color: var(--bad);
+}
+
+.verdict--warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: var(--warn-line);
+}
+.verdict--neutral {
+  color: var(--info);
+  background: var(--info-soft);
+  border-color: var(--info-line);
+}
+
+/* ---------- Assessment banner ---------- */
+.assess-banner {
+  display: grid;
+  gap: 14px;
+  padding: 20px;
+  border: 1px solid var(--line-strong);
+  border-left-width: 4px;
+  border-radius: var(--r-panel);
+  background: var(--panel);
+}
+.assess-banner--bad {
+  border-left-color: var(--bad);
+}
+.assess-banner--warn {
+  border-left-color: var(--warn);
+}
+.assess-banner--ok {
+  border-left-color: var(--ok);
+}
+.assess-banner--neutral {
+  border-left-color: var(--info);
+}
+.assess-banner__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.assess-banner__headline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.assess-banner__score {
+  display: grid;
+  gap: 2px;
+  text-align: right;
+}
+.assess-banner__score strong {
+  font-size: 1.6rem;
+  line-height: 1.1;
+}
+.assess-banner__score span {
+  font-size: 12.5px;
+  color: var(--text-dim);
+  max-width: 26ch;
+}
+
+.note-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+  color: var(--text-dim);
+}
+.note-list li {
+  position: relative;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+.note-list li::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 0.62em;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+.note-list--caveats li::before {
+  background: var(--warn);
+}
+.note-list__title {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+/* ---------- Modality status cards ---------- */
+.modality-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+.modality-status {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  background: var(--panel-sunken);
+}
+.modality-status > .badge {
+  justify-self: start;
+}
+.modality-status h4 {
+  margin: 0;
+  font-size: 14px;
+}
+.modality-status p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--text-dim);
+}
+
+/* ---------- Key/value rows ---------- */
+.kv-list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+}
+.kv-list > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.kv-list > div:last-child {
+  border-bottom: 0;
+}
+.kv-list dt {
+  color: var(--text-dim);
+}
+.kv-list dd {
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Frames ---------- */
+.frame-card__img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: var(--panel-sunken);
+}
+.frame-card__noimg {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: var(--panel-sunken);
+  color: var(--text-faint);
+  font-size: 12.5px;
+}
+.frame-faces {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.frame-faces li {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  gap: 12px;
+  align-items: center;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  font-size: 13.5px;
+}
+.actual-frame-modal .frame-faces img,
+.frame-faces img {
+  width: 56px;
+  height: 56px;
+  max-height: none;
+  margin: 0;
+  object-fit: cover;
+  border-radius: var(--r-control);
+  background: var(--panel-sunken);
+}
+.stage--failed {
+  color: var(--bad);
+}
+.stage--failed .stage__icon {
+  border-color: var(--bad);
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+.frame-faces small {
+  display: block;
+  color: var(--text-dim);
+}
+
+/* ---------- Small helpers ---------- */
+.report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.stack-sm {
+  display: grid;
+  gap: 14px;
+}
+.simple-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+.simple-table th,
+.simple-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+.simple-table th {
+  font-size: 12px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.simple-table-wrap {
+  overflow-x: auto;
+}
+.sample-banner {
+  margin-bottom: 4px;
+}
+
+/* ---------- Progress extras ---------- */
+.stage__detail {
+  margin-left: auto;
+  font-size: 12.5px;
+  color: var(--text-faint);
+}
+
+.sample-picker__note {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+/* Alerts placed directly inside cards need breathing room above and below */
+.card > .alert {
+  margin: 14px 0;
+}
+.card > .card__lead {
+  margin-top: 0;
+}

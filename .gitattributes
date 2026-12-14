@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Windows batch files need CRLF line endings (labels/goto break with LF on some cmd versions)
+*.bat text eol=crlf
+*.cmd text eol=crlf

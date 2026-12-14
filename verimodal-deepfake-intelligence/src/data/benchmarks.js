@@ -1,81 +1,51 @@
-import { MODALITY_ORDER } from './modalities.js';
-
 /**
- * AUC and accuracy come from the project specification.
- * pAUC, EER and AP@50 are illustrative placeholders so the table has the full
- * set of columns; replace them with real figures when you have them.
- * Accuracy and EER are percentages, the rest are 0-1.
+ * Definitions only. This file deliberately holds NO performance numbers:
+ * every figure shown in the interface comes from a held-out evaluation that
+ * was actually run against the installed model (see /api/evaluation and
+ * VeriModal-Backend/scripts/evaluate_model.py).
  */
-export const DATASETS = [
-  { id: 'fakeavceleb', name: 'FakeAVCeleb', auc: 0.989, accuracy: 97.9, pauc: 0.967, eer: 2.1, ap50: 0.981 },
-  { id: 'lav-df', name: 'LAV-DF', auc: 0.958, accuracy: 93.2, pauc: 0.921, eer: 6.8, ap50: 0.942 },
-  { id: 'tvil', name: 'TVIL', auc: 0.942, accuracy: 94.7, pauc: 0.903, eer: 5.3, ap50: 0.929 },
-  { id: 'av-deepfake1m', name: 'AV-Deepfake1M', auc: 0.979, accuracy: 96.8, pauc: 0.951, eer: 3.2, ap50: 0.968 },
-];
-
 export const METRICS = [
-  {
-    key: 'auc',
-    label: 'AUC',
-    name: 'Area under the ROC curve',
-    better: 'higher',
-    definition:
-      'The chance that a randomly chosen fake clip scores as more suspicious than a randomly chosen real one. 1.0 is a perfect ranking, 0.5 is guessing.',
-  },
   {
     key: 'accuracy',
     label: 'Accuracy',
     name: 'Classification accuracy',
-    better: 'higher',
-    definition: 'Share of clips labelled correctly (real or fake) at the chosen decision threshold.',
+    definition: 'Share of evaluation items labelled correctly (real or fake) at the fixed 0.5 decision threshold.',
   },
   {
-    key: 'pauc',
-    label: 'pAUC',
-    name: 'Partial AUC',
-    better: 'higher',
-    definition:
-      'ROC area measured only where the false-positive rate is low. It rewards detectors that stay accurate without raising many false alarms.',
+    key: 'precision',
+    label: 'Precision',
+    name: 'Positive predictive value',
+    definition: 'Of the items the model called fake, the share that really were fake.',
   },
   {
-    key: 'eer',
-    label: 'EER',
-    name: 'Equal error rate',
-    better: 'lower',
-    definition:
-      'The error rate at the threshold where false accepts and false rejects are equal.',
+    key: 'recall',
+    label: 'Recall',
+    name: 'True positive rate',
+    definition: 'Of the items that really were fake, the share the model caught.',
   },
   {
-    key: 'ap50',
-    label: 'AP@50',
-    name: 'Average precision at 50',
-    better: 'higher',
+    key: 'f1',
+    label: 'F1-score',
+    name: 'Harmonic mean of precision and recall',
+    definition: 'A single number that is low when either precision or recall is low.',
+  },
+  {
+    key: 'false_positive_rate',
+    label: 'False positive rate',
+    name: 'Genuine media flagged as fake',
+    definition: 'Of the items that really were genuine, the share wrongly called fake.',
+  },
+  {
+    key: 'false_negative_rate',
+    label: 'False negative rate',
+    name: 'Fake media missed',
+    definition: 'Of the items that really were fake, the share wrongly called genuine.',
+  },
+  {
+    key: 'roc_auc',
+    label: 'ROC AUC',
+    name: 'Area under the ROC curve',
     definition:
-      'Average precision of localised segments, counting a prediction as correct when it overlaps a labelled fake segment by at least 50%.',
+      'The chance that a randomly chosen fake scores higher than a randomly chosen real item, independent of any threshold. 1.0 is a perfect ranking, 0.5 is guessing, and values well below 0.5 suggest the class labels are inverted.',
   },
 ];
-
-/** Modality ablation: AUC and accuracy for each combination of signals. */
-export const ABLATION = [
-  { id: 'visual-lip', label: 'Visual + Lip', modalities: ['visual', 'lipSync'], auc: 0.814, accuracy: 73.6 },
-  { id: 'lip-audio', label: 'Lip + Audio', modalities: ['lipSync', 'audio'], auc: 0.924, accuracy: 82.3 },
-  { id: 'visual-audio', label: 'Visual + Audio', modalities: ['visual', 'audio'], auc: 0.955, accuracy: 93.9 },
-  { id: 'full', label: 'Full Multimodal', modalities: [...MODALITY_ORDER], auc: 0.989, accuracy: 97.9, full: true },
-];
-
-const full = ABLATION.find((row) => row.full);
-const bestPair = ABLATION.filter((row) => !row.full).reduce((best, row) => (row.auc > best.auc ? row : best));
-
-/** Headline numbers for the overview KPI cards, derived from the tables above. */
-export const SUMMARY = {
-  bestAuc: Math.max(...DATASETS.map((d) => d.auc)),
-  accuracy: full.accuracy,
-  modalities: MODALITY_ORDER.length,
-  datasets: DATASETS.length,
-  bestDataset: DATASETS.reduce((best, d) => (d.auc > best.auc ? d : best)).name,
-  fullGainOverBestPair: {
-    pair: bestPair.label,
-    auc: full.auc - bestPair.auc,
-    accuracy: full.accuracy - bestPair.accuracy,
-  },
-};
