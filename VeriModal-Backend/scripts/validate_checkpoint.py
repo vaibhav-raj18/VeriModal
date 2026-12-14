@@ -12,6 +12,11 @@ What it checks
   5. The weights fit timm's `legacy_xception` with 2 outputs (missing/unexpected keys).
   6. A forward pass works on CPU and gives finite, sane outputs.
   7. (--images) how predictions change with preprocessing / class-order choices.
+  8. Preprocessing equals the repository's own torchvision pipeline.
+  9. The application's own loader accepts the checkpoint.
+ 10. If onnxruntime is installed: the optional ONNX engine reproduces PyTorch's
+     logits for this checkpoint (the cross-check that could not be run in the
+     cloud environment where the engine was written).
 
 What it cannot tell you
   Which preprocessing or class order is CORRECT. That needs labelled data:
@@ -78,9 +83,10 @@ def main():
         import torch
         import timm
     except ImportError as error:
-        record(FAIL, "imports", f"{error}. Install: pip install torch torchvision timm "
-                                "--extra-index-url https://download.pytorch.org/whl/cpu")
-        return finish(args, 1)
+        record(WARN, "imports", f"{error}. The authoritative PyTorch/timm checks (steps 3, 5, 6, 8, 10) "
+                                "were NOT performed. Install: pip install torch torchvision timm "
+                                "--index-url https://download.pytorch.org/whl/cpu")
+        return static_checks_without_torch(path, args)
     record(OK, "imports", f"torch {torch.__version__}, timm {timm.__version__}, CUDA available: {torch.cuda.is_available()} (not used)")
 
     try:
@@ -158,6 +164,9 @@ def main():
     record(OK if finite and tuple(out.shape) == (2, 2) else FAIL, "forward pass (CPU)",
            f"output shape {tuple(out.shape)}, finite: {finite}")
 
+    # 6b -------------------------------------------------------------------
+    onnx_parity(model, state_dict, settings, args.images)
+
     # 7 --------------------------------------------------------------------
     if args.images:
         import cv2
@@ -196,19 +205,110 @@ def main():
     parity_check(settings, args.images)
 
     # 9 --------------------------------------------------------------------
+    application_loader_check(args)
+
+    print("\nNext: run scripts/evaluate_model.py on a labelled held-out set to measure accuracy "
+          "and check the class order (AUC far below 0.5 suggests inverted labels).")
+    return finish(args, 0)
+
+
+def application_loader_check(args):
     if Path(args.checkpoint).resolve() == Path(MODEL_PATH).resolve():
         from services.deepfake_classifier import reset_classifier_cache, try_load_classifier
         reset_classifier_cache()
         status = try_load_classifier()
         record(OK if status["state"] == "ready" else FAIL, "application loader",
-               f"state '{status['state']}'" + (f": {status['unavailable_reason']}" if status["unavailable_reason"] else
-                                               " (the backend will use this checkpoint as is)"))
+               f"state '{status['state']}', engine '{status.get('engine')}'"
+               + (f": {status['unavailable_reason']}" if status["unavailable_reason"] else
+                  " (the backend will use this checkpoint as is)"))
     else:
         record(WARN, "application loader", "skipped: --checkpoint is not the configured MODEL_PATH")
 
-    print("\nNext: run scripts/evaluate_model.py on a labelled held-out set to measure accuracy "
-          "and check the class order (AUC far below 0.5 suggests inverted labels).")
+
+def static_checks_without_torch(path, args):
+    """What can still be established without PyTorch: structure, shapes, finiteness, the app loader.
+
+    The architecture comparison here is against VeriModal's own reference spec of
+    timm's legacy_xception, NOT against timm itself - run this script again with
+    PyTorch + timm installed for the authoritative answer.
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import inspect_checkpoint
+
+    try:
+        info = inspect_checkpoint.inspect(path)
+    except Exception as error:  # noqa: BLE001
+        record(FAIL, "torch-free inspection", f"{type(error).__name__}: {error}")
+        return finish(args, 1)
+    report["inspection"] = info
+    contents, arch, weights = info["contents"], info["architecture"], info["weights"]
+    record(OK if not info["zip"]["first_bad_entry"] else FAIL, "zip container",
+           f"{info['zip']['entries']} entries, CRC32 " + ("all OK" if not info["zip"]["first_bad_entry"]
+                                                          else f"BAD: {info['zip']['first_bad_entry']}"))
+    record(OK, "locate weights (safe reader)",
+           f"{contents['tensor_count']} tensors under '{contents['weights_key']}', "
+           f"{contents['parameter_count']:,} values, dtypes {contents['dtypes']}")
+    record(OK if arch["compatible"] and arch["same_order"] else FAIL,
+           "architecture match (reference spec, not timm)",
+           f"{arch['counts']['checkpoint']} tensors vs {arch['counts']['expected']} expected; "
+           f"same order: {arch['same_order']}" + ("" if arch["compatible"] else f" - {arch['message']}"))
+    bad = len(weights["non_finite_tensors"]) + len(weights["negative_running_var"])
+    record(OK if not bad else FAIL, "weights are finite",
+           "no NaN/Inf, no negative batch-norm variance" if not bad else "NaN/Inf or negative running_var found")
+    record(WARN, "settings", f"{', '.join(info.get('not_recorded', []))} are not stored in the checkpoint; "
+                             "defaults from config.py are used and stay UNVERIFIED")
+    application_loader_check(args)
+    print("\nPyTorch/timm are not installed, so the authoritative load, the forward pass and the ONNX-vs-PyTorch\n"
+          "cross-check did NOT run. Install them and re-run this script for those.")
     return finish(args, 0)
+
+
+def onnx_parity(model, state_dict, settings, images_folder):
+    """The optional ONNX engine must give the same logits as PyTorch for THIS checkpoint."""
+    try:
+        import onnxruntime  # noqa: F401
+    except ImportError:
+        record(WARN, "ONNX engine parity", "onnxruntime is not installed; the ONNX engine was not cross-checked "
+                                           "(only needed if you want to use it: VERIMODAL_INFERENCE_ENGINE=onnx)")
+        return
+    import cv2
+    import numpy as np
+    import torch
+    from services.deepfake_classifier import preprocess_faces
+    from services.onnx_engine import OnnxXception
+
+    size = settings["input_size"]
+    try:
+        engine = OnnxXception({n: t.detach().cpu().numpy() for n, t in state_dict.items()}, size, threads=2)
+    except Exception as error:  # noqa: BLE001
+        record(FAIL, "ONNX engine parity", f"the ONNX graph could not be built: {type(error).__name__}: {error}")
+        return
+
+    # Deterministic synthetic INPUT (never weights): this is a numerical comparison, not a prediction.
+    batches = {"seeded noise": np.random.default_rng(0).standard_normal((3, 3, size, size)).astype("float32")}
+    if images_folder:
+        files = [f for f in sorted(Path(images_folder).rglob("*")) if f.suffix.lower() in (".jpg", ".jpeg", ".png")][:6]
+        crops = [c for c in (cv2.imread(str(f)) for f in files) if c is not None]
+        if crops:
+            batches["your face crops"] = preprocess_faces(crops, settings)
+
+    worst_logit = worst_prob = 0.0
+    for label, batch in batches.items():
+        with torch.inference_mode():
+            reference = model(torch.from_numpy(batch)).numpy()
+        ours = engine.logits(batch)
+        scale = max(float(np.abs(reference).max()), 1.0)
+        worst_logit = max(worst_logit, float(np.abs(reference - ours).max()) / scale)
+        softmax = lambda z: np.exp(z - z.max(axis=1, keepdims=True)) / np.exp(z - z.max(axis=1, keepdims=True)).sum(axis=1, keepdims=True)
+        worst_prob = max(worst_prob, float(np.abs(softmax(reference) - softmax(ours)).max()))
+    passed = worst_logit < 1e-3 and worst_prob < 1e-3
+    record(OK if passed else FAIL, "ONNX engine parity",
+           f"max relative logit difference {worst_logit:.2e}, max probability difference {worst_prob:.2e} "
+           f"over {', '.join(batches)} (limit 1e-3)"
+           + ("" if passed else ". Do NOT use the ONNX engine for this checkpoint: "
+                                "set VERIMODAL_INFERENCE_ENGINE=torch and report the problem."))
+    report["onnx_parity"] = {"max_relative_logit_difference": worst_logit,
+                             "max_probability_difference": worst_prob, "inputs": list(batches)}
 
 
 def parity_check(settings, images_folder):

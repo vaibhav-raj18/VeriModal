@@ -14,10 +14,13 @@ Pillow
 soundfile==0.14.0
 librosa==1.0.1
 
-# Visual model (Xception checkpoint)
+# Visual model (Xception checkpoint). Two engines are supported; the application
+# uses PyTorch + timm when both are installed and falls back to ONNX Runtime otherwise
+# (VERIMODAL_INFERENCE_ENGINE=auto|torch|onnx overrides this).
 torch
 torchvision
 timm
+onnxruntime
 
 # The optional MTCNN face detector is NOT listed here on purpose: facenet-pytorch
 # declares strict torch/numpy version limits that can make `pip install -r` fail.

@@ -52,13 +52,27 @@ def main():
     optional = [("flask-cors", "flask_cors", "a minimal built-in CORS fallback is used"),
                 ("soundfile", "soundfile", "not needed by the current code path"),
                 ("librosa", "librosa", "audio features use the numpy fallback only"),
-                ("torch", "torch", "visual model unavailable: no deepfake score"),
-                ("timm", "timm", "visual model unavailable: no deepfake score"),
+                ("torch", "torch", "PyTorch engine unavailable (onnxruntime can be used instead)"),
+                ("timm", "timm", "PyTorch engine unavailable (onnxruntime can be used instead)"),
+                ("onnxruntime", "onnxruntime", "the ONNX inference engine is unavailable"),
                 ("facenet-pytorch", "facenet_pytorch", "OpenCV Haar fallback (frontal faces only) is used")]
     for dist, module, consequence in optional:
         v = version_of(dist)
         show(OK if v and find_spec(module) else WARN,
              f"{dist} {v}" if v else f"{dist} not installed - {consequence}")
+
+    have = {m: bool(find_spec(m)) for m in ("torch", "timm", "onnxruntime")}
+    if have["torch"] and have["timm"]:
+        show(OK, "Inference engine: PyTorch + timm (default). onnxruntime is "
+                 + ("also installed and can be selected with VERIMODAL_INFERENCE_ENGINE=onnx."
+                    if have["onnxruntime"] else "not installed (optional)."))
+    elif have["onnxruntime"]:
+        show(OK, "Inference engine: ONNX Runtime (PyTorch/timm not installed). The graph is built by "
+                 "VeriModal from the checkpoint weights; run scripts/validate_checkpoint.py once PyTorch "
+                 "is available to cross-check it.")
+    else:
+        show(WARN, "No inference engine installed (need torch+timm, or onnxruntime): "
+                   "videos can be inspected but no deepfake score can be produced")
 
     for tool in ("ffmpeg", "ffprobe"):
         path = shutil.which(tool)
@@ -76,7 +90,10 @@ def main():
         from config import EXPECTED_CHECKPOINT_SIZE_BYTES, MODEL_PATH
         model = Path(MODEL_PATH)
         if not model.exists():
-            show(WARN, f"Checkpoint missing: {model} (see docs/MODEL_SETUP.md)")
+            parts = Path(__file__).resolve().parents[2] / "model_parts"
+            hint = ("run: python scripts\\reconstruct_checkpoint.py" if parts.is_dir()
+                    else "see docs/MODEL_SETUP.md")
+            show(WARN, f"Checkpoint missing: {model} ({hint})")
         else:
             size = model.stat().st_size
             same = size == EXPECTED_CHECKPOINT_SIZE_BYTES

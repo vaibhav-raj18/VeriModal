@@ -13,7 +13,10 @@ echo.
 echo Installing the OPTIONAL MTCNN face detector (a failure here is not fatal)...
 pip install -r requirements-mtcnn.txt && pip install --no-deps facenet-pytorch==2.6.0 || echo [WARN] MTCNN not installed. The OpenCV Haar fallback will be used.
 echo.
-echo Setup finished. Next: copy xception_model.pt into the models folder, then run run_backend.bat
+echo Setup finished. Next:
+echo   1. python scripts\reconstruct_checkpoint.py   (rebuilds models\xception_model.pt from ..\model_parts)
+echo   2. python scripts\check_environment.py
+echo   3. run_backend.bat
 exit /b 0
 :error
 echo.
