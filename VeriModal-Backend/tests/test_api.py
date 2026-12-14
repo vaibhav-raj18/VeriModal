@@ -250,18 +250,63 @@ def test_pipeline_survives_classifier_crash(client, faces_video):
     assert result["fusion"]["verdict"] == "INCONCLUSIVE"
 
 
-def test_model_unavailable_still_returns_detection_evidence(client, faces_video):
-    """Without torch/checkpoint the faces are still detected and shown."""
-    from services import deepfake_classifier
-    if deepfake_classifier.get_model_status()["available"]:
-        pytest.skip("a real model is available in this environment")
+@pytest.fixture
+def no_checkpoint(tmp_path, monkeypatch):
+    """Point the loader at a missing file, whatever is installed on this machine."""
+    from services import deepfake_classifier as dc
+    monkeypatch.setattr(dc, "MODEL_PATH", tmp_path / "missing" / "xception_model.pt")
+    dc.reset_classifier_cache()
+    yield
+    monkeypatch.undo()          # restore the real path first, then drop the cached failure
+    dc.reset_classifier_cache()
+
+
+def test_model_unavailable_still_returns_detection_evidence(client, faces_video, no_checkpoint):
+    """Without a checkpoint the faces are still detected and shown, and NO score is invented.
+
+    Hermetic: it does not depend on whether a real checkpoint exists on this machine.
+    """
     video_id, result = _run(client, faces_video)
     assert result["visual"]["status"] == "model_unavailable"
+    assert result["visual"]["model"]["state"] == "checkpoint_missing"
     assert result["visual"]["detection"]["total_faces_detected"] > 0
     assert result["visual"]["video_fake_score"] is None
+    assert result["visual"]["frame_localization"]["frames_flagged"] == 0
     assert result["fusion"]["verdict"] == "INCONCLUSIVE"
     assert result["fusion"]["headline_score"] is None
     assert result["fusion"]["modalities_used"] == []
+
+
+def test_real_checkpoint_inference_is_genuine_and_repeatable(client, faces_video):
+    """NO stub installed: the recovered checkpoint scores the detected faces.
+
+    Skipped unless the real checkpoint and an inference engine are available.
+    Checks that results are real model outputs (mode, engine, varied scores, the
+    same result twice) and that an unvalidated model cannot produce a confident
+    verdict. It says nothing about accuracy: the videos are synthetic/unlabelled.
+    """
+    from services import deepfake_classifier as dc
+    status = dc.try_load_classifier()
+    if status["state"] != "ready":
+        pytest.skip(f"real model not available here: {status['state']}")
+
+    _, first = _run(client, faces_video)
+    _, second = _run(client, faces_video)
+    for result in (first, second):
+        visual = result["visual"]
+        assert visual["status"] == "completed"
+        assert visual["model"]["mode"] == "checkpoint"                      # never "test-stub"
+        assert visual["model"]["settings"]["engine"] in ("torch", "onnxruntime")
+        assert 0.0 <= visual["video_fake_score"] <= 100.0
+        faces = [f for fr in visual["frame_localization"]["frames"] for f in fr["faces"]]
+        assert faces and all(0.0 <= f["fake_probability"] <= 100.0 for f in faces if f.get("fake_probability") is not None)
+    assert first["visual"]["video_fake_score"] == second["visual"]["video_fake_score"]   # deterministic
+    scores = {round(f["fake_probability"], 3) for fr in first["visual"]["frame_localization"]["frames"]
+              for f in fr["faces"] if f.get("fake_probability") is not None}
+    assert len(scores) > 1, "different faces must not all get the same score"
+    if dc.validation_for_current_model()["status"] != "validated":
+        assert first["fusion"]["verdict"] in ("INCONCLUSIVE", "SUSPICIOUS")
+        assert first["fusion"]["evidence_strength"] == "low"
 
 
 def test_cancel_running_analysis(client, faces_video):
