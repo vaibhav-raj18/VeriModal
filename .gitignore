@@ -30,3 +30,7 @@
 
 # Local evaluation datasets (kept outside the repo; see docs)
 VeriModal-Backend/eval_data/
+
+# Checkpoint reconstruction leftovers (never commit model files)
+**/*.pt.partial
+**/*.pt.replaced-*
