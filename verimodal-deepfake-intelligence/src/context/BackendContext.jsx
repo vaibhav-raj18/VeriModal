@@ -48,12 +48,4 @@ export function useBackend() {
   return value;
 }
 
-/** One line + tone describing the visual model, derived only from /api/health. */
-export function describeVisualModel(health) {
-  const model = health?.visual_model;
-  if (!model) return { tone: 'neutral', text: 'Unknown' };
-  if (!model.available) return { tone: 'warning', text: 'Visual model unavailable' };
-  if (model.mode === 'test-stub') return { tone: 'danger', text: 'Test stub active (not a real model)' };
-  if (model.validation === 'validated') return { tone: 'ok', text: 'Visual model loaded, validated' };
-  return { tone: 'warning', text: 'Visual model loaded, not validated' };
-}
+export { describeVisualModel } from '../utils/modelStatus.js';

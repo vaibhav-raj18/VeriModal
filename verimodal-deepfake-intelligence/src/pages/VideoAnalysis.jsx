@@ -1,3 +1,4 @@
+import ModelStatusBanner from '../components/ui/ModelStatusBanner.jsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Play, RotateCcw } from 'lucide-react';
@@ -263,12 +264,7 @@ export default function VideoAnalysis() {
           .
         </Alert>
       )}
-      {backend.status === 'online' && visualModel && !visualModel.available && (
-        <Alert tone="warning" title="Visual model unavailable">
-          {visualModel.unavailable_reason ?? 'The Xception checkpoint could not be loaded.'} Uploaded videos will still get face detection, audio
-          checks and an honest “inconclusive” assessment, but no visual score. See docs/MODEL_SETUP.md.
-        </Alert>
-      )}
+      {backend.status === 'online' && <ModelStatusBanner model={visualModel} />}
 
       <div className="analysis-grid">
         <VideoInputPanel

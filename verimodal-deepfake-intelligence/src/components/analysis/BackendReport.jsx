@@ -3,6 +3,7 @@ import { Download, ImageOff, Info, Trash2 } from 'lucide-react';
 import Alert from '../ui/Alert.jsx';
 import { AssessmentBadge, ASSESSMENTS, Badge } from '../ui/Badge.jsx';
 import { evidenceCropUrl, evidenceFrameUrl } from '../../services/api.js';
+import { describeInference, settingRows } from '../../utils/modelStatus.js';
 import '../../styles/actual-dashboard.css';
 
 /* ---------- helpers ---------- */
@@ -111,7 +112,7 @@ export default function BackendReport({ result, onExport, onDelete, deleting = f
   const validation = model.validation ?? fusion.model_validation ?? {};
   const assessment = ASSESSMENTS[fusion.verdict] ?? ASSESSMENTS.INCONCLUSIVE;
   const headline = fusion.headline_score;
-  const isStub = model.mode === 'test-stub';
+  const inference = describeInference(result);
   const timestampOf = (frame) => {
     const value = timestamps[frame.frame];
     return value === undefined ? dash : `${num(value, 2)} s`;
@@ -145,11 +146,9 @@ export default function BackendReport({ result, onExport, onDelete, deleting = f
         </div>
       </header>
 
-      {isStub && (
-        <Alert tone="danger" title="Test stub in use">
-          These scores were NOT produced by the trained Xception model. Do not interpret them.
-        </Alert>
-      )}
+      <Alert tone={inference.kind === 'stub' ? 'danger' : inference.kind === 'no_inference' ? 'warning' : 'info'} title={inference.title}>
+        {inference.text}
+      </Alert>
 
       <nav className="actual-dashboard__tabs" aria-label="Analysis result sections">
         {tabs.map(([id, label, count]) => (
@@ -177,7 +176,7 @@ export default function BackendReport({ result, onExport, onDelete, deleting = f
               ) : (
                 <div className="assess-banner__score">
                   <strong>No score</strong>
-                  <span>There was not enough usable visual evidence to produce one.</span>
+                  <span>No deepfake score was computed: there was no usable visual evidence. This is not evidence that the video is genuine.</span>
                 </div>
               )}
             </div>
@@ -552,6 +551,8 @@ export default function BackendReport({ result, onExport, onDelete, deleting = f
             <div className="actual-info-list">
               <Row label="Architecture" value={text(model.architecture)} />
               <Row label="Mode" value={text(model.mode)} />
+              <Row label="Model state" value={text(model.state)} />
+              <Row label="Inference engine" value={text(model.settings?.engine)} />
               <Row label="Checkpoint present" value={model.checkpoint_present ? 'Yes' : 'No'} />
               <Row label="Checkpoint size matches expected" value={model.checkpoint_size_matches_expected === undefined ? dash : model.checkpoint_size_matches_expected ? 'Yes' : 'No'} />
               <Row label="Model available" value={model.available ? 'Yes' : 'No'} />
@@ -562,11 +563,12 @@ export default function BackendReport({ result, onExport, onDelete, deleting = f
             {validation.reason && <p className="actual-disclaimer">Validation: {validation.reason}</p>}
             {model.settings && (
               <div className="actual-info-list">
-                {Object.entries(model.settings).map(([key, value]) => (
-                  <Row key={key} label={key.replace(/_/g, ' ')} value={text(value)} />
+                {settingRows(model.settings).map((row) => (
+                  <Row key={row.key} label={row.label} value={`${row.value}${row.unverified ? ' (default, unverified)' : ''}`} />
                 ))}
               </div>
             )}
+            {model.settings?.engine_note && <p className="actual-disclaimer">{model.settings.engine_note}</p>}
           </article>
 
           {predictions.length > 0 && (
